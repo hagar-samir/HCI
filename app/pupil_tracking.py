@@ -184,7 +184,7 @@ class PupilTracker:
         # Auto-calibrate on first face detection
         self.auto_calibrate = True
         self.calibration_frames = 0
-        self.calibration_frames_needed = 5  # Reduced from 10 to 5 for faster calibration
+        self.calibration_frames_needed = 10  # Increased to 10 for better calibration accuracy
     
     def calibrate(self, face_landmarks, w, h):
         """Calibrate using eye corners as stable reference (expression-independent)"""
@@ -346,18 +346,21 @@ class PupilTracker:
                 eye_size = np.linalg.norm(left_eye_center_3d - right_eye_center_3d)
                 if eye_size > 0:
                     # Normalize the change by eye size (makes it independent of head distance)
-                    normalized_change = avg_gaze_change / (eye_size * 0.3)  # Scale factor
+                    # Reduced scale factor from 0.3 to 0.25 for better sensitivity
+                    normalized_change = avg_gaze_change / (eye_size * 0.25)  # Scale factor
                     
                     # Map directly to screen coordinates
                     # X: positive = looking right, negative = looking left
                     # Y: positive = looking down, negative = looking up
                     # Sensitivity controls how much eye movement maps to screen movement
-                    sensitivity = 3.0  # Increase for more sensitivity
+                    # Increased sensitivity for better accuracy and responsiveness
+                    sensitivity = 5.0  # Increased from 3.0 for better accuracy
                     
                     # Convert to normalized screen coordinates (0-1)
                     # Center is 0.5, 0.5 (where you were looking during calibration)
-                    screen_x = 0.5 + normalized_change[0] * sensitivity
-                    screen_y = 0.5 + normalized_change[1] * sensitivity
+                    # Reverse X coordinate here (camera is mirrored) - do it once here, not in ui.py
+                    screen_x = 0.5 - normalized_change[0] * sensitivity  # Reversed: negative change = right
+                    screen_y = 0.5 + normalized_change[1] * sensitivity  # Positive change = down
                     
                     # Clamp to valid range
                     screen_x = max(0.0, min(1.0, screen_x))

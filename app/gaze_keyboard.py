@@ -18,11 +18,11 @@ class GazeKeyboard:
         self.hovered_key = None
         self.circle_id = None  # Canvas circle ID for visual feedback
         self.hover_history = []  # Track hover history for stability
-        self.hover_threshold = 0.7  # Need 70% of recent frames on same key to switch (increased for stability)
+        self.hover_threshold = 0.5  # Need 50% of recent frames on same key to switch (reduced for faster response)
         
         # Dead zone to prevent jitter - ignore small movements
         # Will be scaled up after window is created
-        self.dead_zone_radius = 20  # Base dead zone (will be scaled)
+        self.dead_zone_radius = 15  # Reduced dead zone for better accuracy (was 20)
         self.last_stable_position = None  # Last stable gaze position
         
         # Blinking detection state
@@ -122,8 +122,8 @@ class GazeKeyboard:
         row_height = int(base_row_height * scale_factor)
         key_spacing = int(base_spacing * scale_factor)
         
-        # Scale dead zone for larger keys
-        self.dead_zone_radius = int(30 * scale_factor)  # Scale dead zone proportionally
+        # Scale dead zone for larger keys (reduced for better accuracy)
+        self.dead_zone_radius = int(20 * scale_factor)  # Reduced from 30 for better accuracy
         
         # Calculate font size based on key size
         font_size = max(16, int(14 * scale_factor))
@@ -334,9 +334,9 @@ class GazeKeyboard:
                 center_y = key_y
                 dist = math.sqrt((abs_x - center_x)**2 + (abs_y - center_y)**2)
                 
-                # Use larger tolerance zone (90% of key diagonal) for easier selection with fullscreen
+                # Use larger tolerance zone (100% of key diagonal) for easier selection with fullscreen
                 key_diagonal = math.sqrt(key_w**2 + key_h**2)
-                tolerance_radius = key_diagonal * 0.9  # 90% of diagonal for fullscreen (more forgiving)
+                tolerance_radius = key_diagonal * 1.0  # 100% of diagonal for fullscreen (more forgiving)
                 
                 # Debug: Print key positions
                 if debug_keys and key in ['Q', 'A', 'Z', 'P', 'L', 'M']:  # Sample keys from each row
@@ -383,7 +383,7 @@ class GazeKeyboard:
         
         # Update hover history for stability (prevent flickering)
         self.hover_history.append(hovered_key)
-        if len(self.hover_history) > 15:  # Keep last 15 frames (increased for better stability)
+        if len(self.hover_history) > 8:  # Keep last 8 frames (reduced from 15 for faster response)
             self.hover_history.pop(0)
         
         # Use most common hovered key in recent history (stability)
@@ -392,12 +392,12 @@ class GazeKeyboard:
             most_common = Counter(self.hover_history).most_common(1)
             if most_common and most_common[0][0] is not None:
                 stable_hovered_key = most_common[0][0]
-                # Only switch if it appears in majority of recent frames
+                # Only switch if it appears in majority of recent frames (reduced threshold for faster response)
                 count = self.hover_history.count(stable_hovered_key)
                 if count >= len(self.hover_history) * self.hover_threshold:
                     hovered_key = stable_hovered_key
-                elif self.hovered_key and self.hover_history.count(self.hovered_key) >= len(self.hover_history) * 0.6:
-                    # Keep current key if it still appears in 60% of frames (hysteresis - increased threshold)
+                elif self.hovered_key and self.hover_history.count(self.hovered_key) >= len(self.hover_history) * 0.4:
+                    # Keep current key if it still appears in 40% of frames (reduced from 60% for faster response)
                     hovered_key = self.hovered_key
         
         # Track previous hovered key to detect changes

@@ -748,25 +748,24 @@ class SupermarketApp:
                 
                 if   gaze_point and pupils_located:
                     # Use improved PupilTracker (same as gazetest.py - pure pupil tracking, no head movement)
-                    gx, gy = gaze_point  # Normalized coordinates (0-1)
-                    # Reverse horizontal coordinate (camera is mirrored)
-                    gx_reversed = 1.0 - gx
+                    gx, gy = gaze_point  # Normalized coordinates (0-1) - already reversed in pupil_tracker
+                    # NOTE: Coordinate reversal is now handled in pupil_tracker.process(), don't reverse again
                     
                     # Clamp to valid range (0-1)
-                    gx_reversed = max(0.0, min(1.0, gx_reversed))
+                    gx = max(0.0, min(1.0, gx))
                     gy = max(0.0, min(1.0, gy))
                     
-                    # Add to gaze history for smoothing (increased buffer for better stability)
-                    self._gaze_kb_history.append((gx_reversed, gy))
-                    # Keep only last 20 frames for smoothing (increased from 10 for better stability)
-                    if len(self._gaze_kb_history) > 20:
+                    # Add to gaze history for smoothing (reduced buffer for faster response)
+                    self._gaze_kb_history.append((gx, gy))
+                    # Keep only last 10 frames for smoothing (reduced from 20 for faster response)
+                    if len(self._gaze_kb_history) > 10:
                         self._gaze_kb_history.pop(0)
                     
                     # Apply exponential weighted moving average for smoothing (like gazetest.py)
                     import numpy as np
                     if len(self._gaze_kb_history) >= 3:  # Need at least 3 frames for smoothing
-                        # Use more aggressive smoothing for stability
-                        weights = np.exp(np.linspace(-2, 0, len(self._gaze_kb_history)))  # More weight on recent frames
+                        # Use lighter smoothing for faster response (less aggressive)
+                        weights = np.exp(np.linspace(-1, 0, len(self._gaze_kb_history)))  # Less weight on old frames
                         weights = weights / weights.sum()
                         
                         smoothed_x = np.sum([p[0] * w for p, w in zip(self._gaze_kb_history, weights)])
@@ -779,7 +778,7 @@ class SupermarketApp:
                             np.mean([p[1] for p in self._gaze_kb_history])
                         )
                     else:
-                        smoothed_gaze = (gx_reversed, gy)
+                        smoothed_gaze = (gx, gy)
                     
                     # Get keyboard window position and size
                     try:
