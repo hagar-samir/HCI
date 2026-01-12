@@ -1,0 +1,60 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+build/
+develop-eggs/
+dist/
+downloads/
+eggs/
+.eggs/
+lib/
+lib64/
+parts/
+sdist/
+var/
+wheels/
+*.egg-info/
+.installed.cfg
+*.egg
+
+# Virtual Environment
+.venv/
+venv/
+ENV/
+env/
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Project specific - exclude user data and generated files
+data/*.db
+data/*.csv
+data/*.png
+data/ui_screenshots/
+*.db
+*.csv
+
+# Keep data directory structure but ignore contents
+!data/.gitkeep
+
+# Keep requirements.txt and other config files
+!requirements.txt
+
+# MediaPipe models (large files - users should download separately or use git LFS)
+# Uncomment if models are too large:
+# app/gaze_tracking/trained_models/*.dat
+
+# Logs
+*.log
+
