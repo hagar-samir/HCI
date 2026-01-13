@@ -71,51 +71,89 @@ class VisionEngine:
     
     def _try_open_camera(self):
         """Try to open camera, testing multiple indices if needed"""
+        import threading
+        import queue
+        
+        def try_camera_with_timeout(cam_idx, timeout=2.0):
+            """Try to open a camera with timeout"""
+            result_queue = queue.Queue()
+            
+            def _try_open():
+                try:
+                    test_cap = cv2.VideoCapture(cam_idx)
+                    if test_cap.isOpened():
+                        # Set a timeout for read operation
+                        test_cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)  # Reduce buffer to avoid stale frames
+                        ret, _ = test_cap.read()
+                        if ret:
+                            result_queue.put(('success', test_cap, cam_idx))
+                        else:
+                            test_cap.release()
+                            result_queue.put(('failed', None, cam_idx))
+                    else:
+                        result_queue.put(('failed', None, cam_idx))
+                except Exception as e:
+                    result_queue.put(('error', None, cam_idx, str(e)))
+            
+            thread = threading.Thread(target=_try_open, daemon=True)
+            thread.start()
+            thread.join(timeout=timeout)
+            
+            if thread.is_alive():
+                # Timeout - camera is hanging
+                return ('timeout', None, cam_idx)
+            
+            if not result_queue.empty():
+                return result_queue.get()
+            else:
+                return ('timeout', None, cam_idx)
+        
         # Try the specified index first
         if self.cam_index is not None:
-            self.cap = cv2.VideoCapture(self.cam_index)
-            if self.cap.isOpened():
-                ret, _ = self.cap.read()
-                if ret:
-                    print(f"✓ Camera opened successfully on index {self.cam_index}")
-                    return
-                else:
-                    self.cap.release()
-                    self.cap = None
+            result = try_camera_with_timeout(self.cam_index)
+            if result[0] == 'success':
+                self.cap = result[1]
+                print(f"✓ Camera opened successfully on index {self.cam_index}")
+                return
+            elif result[0] == 'timeout':
+                print(f"⚠ Camera index {self.cam_index} timed out (may be busy or unavailable)")
         
         # Try other camera indices (0, 1, 2, 3, 4...)
-        print(f"Camera index {self.cam_index} failed, trying other indices...")
+        print(f"Trying other camera indices...")
         indices_to_try = [0, 1, 2, 3, 4] if self.cam_index != 0 else [1, 2, 3, 4, 0]
         
         for idx in indices_to_try:
             if idx == self.cam_index:
                 continue  # Skip already tried index
-            try:
-                test_cap = cv2.VideoCapture(idx)
-                if test_cap.isOpened():
-                    ret, _ = test_cap.read()
-                    if ret:
-                        if self.cap:
-                            self.cap.release()
-                        self.cap = test_cap
-                        self.cam_index = idx
-                        print(f"✓ Camera opened successfully on index {idx}")
-                        return
-                    else:
-                        test_cap.release()
-            except Exception as e:
-                print(f"  Failed to open camera {idx}: {e}")
-                continue
+            result = try_camera_with_timeout(idx)
+            if result[0] == 'success':
+                if self.cap:
+                    try:
+                        self.cap.release()
+                    except:
+                        pass
+                self.cap = result[1]
+                self.cam_index = idx
+                print(f"✓ Camera opened successfully on index {idx}")
+                return
+            elif result[0] == 'timeout':
+                print(f"  Camera {idx} timed out (skipping)")
+            elif result[0] == 'error' and len(result) > 3:
+                print(f"  Failed to open camera {idx}: {result[3]}")
         
         # If all fail, no camera available
-        print("⚠ WARNING: No camera found. App will work but face/hand detection will be disabled.")
+        print("⚠ WARNING: No camera found or all cameras timed out.")
+        print("   App will work but face/hand detection will be disabled.")
         print("   TUIO will still work if reacTIVision is running.")
         self.cap = None
     
     def retry_camera(self, cam_index=None):
         """Retry opening camera (useful if camera becomes available later)"""
         if self.cap:
-            self.cap.release()
+            try:
+                self.cap.release()
+            except:
+                pass
             self.cap = None
         
         if cam_index is not None:
