@@ -364,6 +364,9 @@ class VisionEngine:
             right_iris = self.get_iris_center(lm, right_eye_landmarks)
             out["left_iris"] = left_iris
             out["right_iris"] = right_iris
+        else:
+            # No face detected in this frame - ensure face_vec is cleared
+            out["face_vec"] = None
 
         # Primary method: Use edge detection (works for any object)
         # MediaPipe Objectron is optional and only used if available

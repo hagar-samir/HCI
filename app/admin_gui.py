@@ -56,6 +56,15 @@ class AdminGUI:
         self.crud_add_confirmation_hold_start = None  # Thumbs up hold timer
         self.crud_add_fid_detection_active = False  # Waiting for TUIO FID scan
         self.crud_add_fid_hold_start = None  # TUIO FID hold timer
+        # Price/quantity dialog state
+        self.crud_add_price_numpad_window = None
+        self.crud_add_price_confirm_window = None
+        self.crud_add_price_confirm_start = None
+        self.crud_add_price_confirmed = False
+        self.crud_add_quantity_window = None
+        self.crud_add_final_confirm_window = None
+        self.crud_add_final_confirm_start = None
+        self.crud_add_final_confirmed = False
         self.crud_add_captured_fid = None  # Scanned FID from TUIO
         self.crud_add_product_templates = {}  # Product templates for detection
         self.crud_add_last_detection_time = 0  # Throttle detection
@@ -107,7 +116,8 @@ class AdminGUI:
         self.root.configure(bg=admin_bg)
         
         # Main container with scrollbar
-        canvas = tk.Canvas(self.root, bg=admin_bg, highlightthickness=0)
+        self.canvas = tk.Canvas(self.root, bg=admin_bg, highlightthickness=0)
+        canvas = self.canvas  # Keep reference for compatibility
         scrollbar = tk.Scrollbar(self.root, orient="vertical", command=canvas.yview)
         scrollable_frame = tk.Frame(canvas, bg=admin_bg, padx=10, pady=10)
         
@@ -183,37 +193,62 @@ CRUD Operations:
         self.hand_status = tk.Label(status_frame, text="Camera preview active", bg=admin_bg, fg="#5C4A3A", font=("Arial", 9))
         self.hand_status.pack(pady=(10, 0))
         
-        # Middle: Tabs for different admin functions
-        self.notebook = ttk.Notebook(main_frame)
-        self.notebook.pack(fill="both", expand=True)
+        # Middle: Button bar for navigation (clickable buttons instead of notebook tabs)
+        nav_frame = tk.Frame(main_frame, bg=admin_bg)
+        nav_frame.pack(fill="x", padx=10, pady=5)
+        
+        # Create tab frames (hidden, will be shown based on button clicks)
+        self.tab_container = tk.Frame(main_frame, bg=admin_bg)
+        self.tab_container.pack(fill="both", expand=True)
         
         # Tab 1: Product Management
-        products_tab = tk.Frame(self.notebook, bg=admin_bg)
-        self.notebook.add(products_tab, text="Products")
+        products_tab = tk.Frame(self.tab_container, bg=admin_bg)
         self._build_products_tab(products_tab)
         
         # Tab 2: Analytics
-        analytics_tab = tk.Frame(self.notebook, bg=admin_bg)
-        self.notebook.add(analytics_tab, text="Analytics")
+        analytics_tab = tk.Frame(self.tab_container, bg=admin_bg)
         self._build_analytics_tab(analytics_tab)
         
         # Tab 3: Customer Data
-        customers_tab = tk.Frame(self.notebook, bg=admin_bg)
-        self.notebook.add(customers_tab, text="Customers")
+        customers_tab = tk.Frame(self.tab_container, bg=admin_bg)
         self._build_customers_tab(customers_tab)
         
         # Tab 4: Heatmaps
-        heatmap_tab = tk.Frame(self.notebook, bg=admin_bg)
-        self.notebook.add(heatmap_tab, text="Heatmaps")
+        heatmap_tab = tk.Frame(self.tab_container, bg=admin_bg)
         self._build_heatmap_tab(heatmap_tab)
         
         # Tab 5: CRUD (Gesture-based)
-        self.crud_tab = tk.Frame(self.notebook, bg=admin_bg)
-        self.notebook.add(self.crud_tab, text="CRUD")
+        self.crud_tab = tk.Frame(self.tab_container, bg=admin_bg)
         self._build_crud_tab(self.crud_tab)
         
-        # Bind tab change event to reset CRUD mode
-        self.notebook.bind("<<NotebookTabChanged>>", self._on_tab_changed)
+        # Store tabs
+        self.tabs = {
+            "Products": products_tab,
+            "Analytics": analytics_tab,
+            "Customers": customers_tab,
+            "Heatmaps": heatmap_tab,
+            "CRUD": self.crud_tab
+        }
+        
+        # Create clickable buttons for navigation
+        self.current_tab = "Products"
+        tab_names = ["Products", "Analytics", "Customers", "Heatmaps", "CRUD"]
+        self.nav_buttons = {}
+        
+        for i, tab_name in enumerate(tab_names):
+            btn = tk.Button(nav_frame, text=tab_name, 
+                          command=lambda name=tab_name: self._switch_tab(name),
+                          bg="#E0E0E0", fg="#333", font=("Arial", 12, "bold"),
+                          relief="raised", bd=2, padx=40, pady=15,
+                          cursor="hand2", width=15)
+            btn.pack(side="left", padx=5)
+            self.nav_buttons[tab_name] = btn
+        
+        # Show initial tab
+        self._switch_tab("Products")
+        
+        # Keep notebook reference for compatibility (but use button navigation)
+        self.notebook = None  # No longer using ttk.Notebook
         
         # CRITICAL: Force update to ensure all widgets are displayed
         self.root.update_idletasks()
@@ -411,42 +446,66 @@ CRUD Menu Selection:
         self._refresh_customers()
     
     def _build_heatmap_tab(self, parent):
-        """Build heatmap tab with static heatmap display"""
+        """Build heatmap tab with radio button user selection"""
         heatmap_frame = tk.LabelFrame(parent, text="Gaze Heatmap", bg="#FAF8F3", fg="#3D2F1F", font=("Arial", 10, "bold"), padx=10, pady=10)
         heatmap_frame.pack(fill="both", expand=True)
         
-        # User selection for heatmap viewing
-        user_frame = tk.Frame(heatmap_frame, bg="#FAF8F3")
-        user_frame.pack(fill="x", pady=(0, 10))
+        # User selection with radio buttons (vertical layout)
+        user_selection_frame = tk.LabelFrame(heatmap_frame, text="Select User", bg="#FAF8F3", fg="#3D2F1F", font=("Arial", 10, "bold"), padx=10, pady=10)
+        user_selection_frame.pack(fill="x", pady=(0, 10))
         
-        tk.Label(user_frame, text="Select User:", bg="#FAF8F3", fg="#3D2F1F", font=("Arial", 10)).pack(side="left", padx=(0, 10))
-        self.heatmap_user_combo = ttk.Combobox(user_frame, width=20, state="readonly")
-        self.heatmap_user_combo.pack(side="left", padx=(0, 10))
-        self.heatmap_user_combo.set("all")
-        
-        # Get list of users from database
+        # Get list of users from database (without "all")
+        self.heatmap_users = []
         try:
             users = self.db.conn.execute("SELECT DISTINCT username FROM users").fetchall()
-            user_list = ["all"] + [u["username"] for u in users]
-            self.heatmap_user_combo["values"] = user_list
+            self.heatmap_users = [u["username"] for u in users]
         except:
             pass
         
-        def on_user_select(event=None):
-            username = self.heatmap_user_combo.get()
-            self._display_user_heatmap(username)
+        # Radio button variable
+        self.heatmap_user_var = tk.StringVar()
+        self.heatmap_radio_buttons = {}
         
-        self.heatmap_user_combo.bind("<<ComboboxSelected>>", on_user_select)
+        # Create radio buttons vertically
+        if self.heatmap_users:
+            for username in self.heatmap_users:
+                rb = tk.Radiobutton(user_selection_frame, text=username, variable=self.heatmap_user_var,
+                                   value=username, bg="#FAF8F3", fg="#3D2F1F", font=("Arial", 11),
+                                   command=lambda u=username: self._on_heatmap_user_select(u),
+                                   anchor="w", padx=10, pady=5)
+                rb.pack(fill="x", padx=5, pady=2)
+                self.heatmap_radio_buttons[username] = rb
+        else:
+            tk.Label(user_selection_frame, text="No users found", bg="#FAF8F3", fg="#666", 
+                    font=("Arial", 10)).pack(pady=10)
         
-        tk.Button(user_frame, text="View in Fullscreen", bg="#4A7C7E", fg="#FFFFFF",
-                  command=lambda: self._view_heatmap_fullscreen(), relief="raised", bd=3).pack(side="left", padx=5)
-        
-        # Canvas for displaying heatmap with user's UI background
+        # Canvas for displaying heatmap with user's UI background (hidden initially)
         self.heatmap_canvas = tk.Canvas(heatmap_frame, bg="#E8E0D8", highlightthickness=1, relief="sunken")
         self.heatmap_canvas.pack(fill="both", expand=True, pady=10)
         
-        # Initial display
-        self._display_user_heatmap("all")
+        # Store fullscreen window reference
+        self.heatmap_fullscreen_window = None
+    
+    def _show_auto_dismiss_popup(self, title, message, duration_ms=2000):
+        """Show popup that auto-dismisses after specified duration"""
+        popup_win = tk.Toplevel(self.root)
+        popup_win.title(title)
+        popup_win.geometry("400x150")
+        popup_win.configure(bg="#FAF8F3")
+        popup_win.transient(self.root)
+        popup_win.grab_set()
+        
+        # Center the window
+        popup_win.update_idletasks()
+        x = (popup_win.winfo_screenwidth() // 2) - (popup_win.winfo_width() // 2)
+        y = (popup_win.winfo_screenheight() // 2) - (popup_win.winfo_height() // 2)
+        popup_win.geometry(f"+{x}+{y}")
+        
+        tk.Label(popup_win, text=message, font=("Arial", 14, "bold"), 
+                bg="#FAF8F3", fg="#3D2F1F", wraplength=350).pack(pady=30)
+        
+        # Auto-dismiss after specified duration
+        popup_win.after(duration_ms, popup_win.destroy)
     
     def _set_mode(self, mode):
         """Set hand tracking mode"""
@@ -523,7 +582,7 @@ CRUD Menu Selection:
                 return
             
             self.db.product_create(sku, name, price, image, fid, gender, quantity)
-            messagebox.showinfo("Success", f"Product {name} created!")
+            self._show_auto_dismiss_popup("Success", f"Product {name} created!")
             self._clear_form()
             self._refresh_products()
         except ValueError:
@@ -551,7 +610,7 @@ CRUD Menu Selection:
                 return
             
             self.db.product_update(sku, name=name, price=price, image=image, gender_category=gender, quantity=quantity)
-            messagebox.showinfo("Success", f"Product {name} updated!")
+            self._show_auto_dismiss_popup("Success", f"Product {name} updated!")
             self._clear_form()
             self._refresh_products()
         except ValueError:
@@ -569,7 +628,7 @@ CRUD Menu Selection:
             
             if messagebox.askyesno("Confirm", f"Delete product {sku}?"):
                 self.db.product_delete(sku)
-                messagebox.showinfo("Success", f"Product {sku} deleted!")
+                self._show_auto_dismiss_popup("Success", f"Product {sku} deleted!")
                 self._clear_form()
                 self._refresh_products()
         except Exception as e:
@@ -594,28 +653,49 @@ CRUD Menu Selection:
         except Exception as e:
             messagebox.showerror("Error", f"Failed to generate heatmap: {e}")
     
+    def _on_heatmap_user_select(self, username):
+        """Handle radio button selection - automatically open fullscreen"""
+        if username:
+            # Automatically open fullscreen view when username is selected
+            self._view_heatmap_fullscreen(username)
+    
     def _generate_and_display_heatmap(self):
         """Generate heatmap from CSV data and display it"""
-        username = self.heatmap_user_combo.get()
+        username = self.heatmap_user_var.get() if hasattr(self, 'heatmap_user_var') else None
+        if not username:
+            messagebox.showwarning("Warning", "Please select a user")
+            return
         try:
-            if username == "all":
-                heatmap()
-            else:
-                heatmap(username=username)
+            heatmap(username=username)
             self._display_user_heatmap(username)
             messagebox.showinfo("Success", f"Heatmap generated for {username}")
         except Exception as e:
             messagebox.showerror("Error", f"Failed to generate heatmap: {e}")
     
-    def _view_heatmap_fullscreen(self):
+    def _view_heatmap_fullscreen(self, username=None):
         """Open heatmap in fullscreen window with scrollbars"""
-        username = self.heatmap_user_combo.get()
+        if username is None:
+            username = self.heatmap_user_var.get() if hasattr(self, 'heatmap_user_var') else None
+            if not username:
+                messagebox.showwarning("Warning", "Please select a user")
+                return
+        
+        # Close existing fullscreen window if open
+        if hasattr(self, 'heatmap_fullscreen_window') and self.heatmap_fullscreen_window:
+            try:
+                if self.heatmap_fullscreen_window.winfo_exists():
+                    self.heatmap_fullscreen_window.destroy()
+            except:
+                pass
         
         # Create fullscreen window
         fullscreen_win = tk.Toplevel(self.root)
         fullscreen_win.title(f"Heatmap - {username}")
         fullscreen_win.state('zoomed')  # Maximize on Windows
         fullscreen_win.configure(bg="#000000")
+        
+        # Store reference
+        self.heatmap_fullscreen_window = fullscreen_win
         
         # Create frame for scrollable area
         scroll_frame = tk.Frame(fullscreen_win, bg="#000000")
@@ -695,7 +775,7 @@ CRUD Menu Selection:
                 with open(GAZE_CSV, "r", encoding="utf-8") as f:
                     reader = csv.DictReader(f)
                     for row in reader:
-                        if username != "all" and row.get("username") != username:
+                        if row.get("username") != username:
                             continue
                         try:
                             x = float(row["x"])
@@ -900,9 +980,7 @@ CRUD Menu Selection:
     def _capture_ui_screenshot(self, username):
         """Load saved UI screenshot from database (supports both customer and admin)"""
         try:
-            # For "all" users, use fallback
-            if username == "all":
-                return self._create_fallback_ui_image(None)
+            # No "all" option - always use specific username
             
             # First, try to load saved screenshot from database (customer or admin)
             screenshot_path = self.db.get_ui_screenshot_path(username)
@@ -925,7 +1003,7 @@ CRUD Menu Selection:
             import traceback
             traceback.print_exc()
             # Return fallback
-            user_gender = self.db.get_user_gender(username) if username != "all" and not self.db.is_admin(username) else None
+            user_gender = self.db.get_user_gender(username) if not self.db.is_admin(username) else None
             return self._create_fallback_ui_image(user_gender)
     
     def _create_fallback_ui_image(self, user_gender):
@@ -1028,7 +1106,7 @@ CRUD Menu Selection:
                 with open(GAZE_CSV, "r", encoding="utf-8") as f:
                     reader = csv.DictReader(f)
                     for row in reader:
-                        if username != "all" and row.get("username") != username:
+                        if row.get("username") != username:
                             continue
                         try:
                             x = float(row["x"])
@@ -1186,6 +1264,20 @@ CRUD Menu Selection:
             if v.get("hand_landmarks"):
                 landmarks = v["hand_landmarks"]
                 
+                # Draw pointer on admin canvas
+                if len(landmarks) >= 9:
+                    index_tip = landmarks[8]
+                    from app.universal_pointer import UniversalPointer
+                    # Draw on main admin canvas if it exists
+                    if hasattr(self, 'canvas') and self.canvas and self.canvas.winfo_exists():
+                        pointer_key = 'admin_canvas'
+                        if not hasattr(self, 'pointer_ids'):
+                            self.pointer_ids = {}
+                        self.pointer_ids[pointer_key] = UniversalPointer.draw_pointer_on_canvas(
+                            self.canvas, index_tip.x, index_tip.y, 
+                            self.pointer_ids.get(pointer_key)
+                        )
+                
                 # Draw hand landmarks
                 for lm in landmarks:
                     lx = int(lm.x * w)
@@ -1228,6 +1320,103 @@ CRUD Menu Selection:
                 import traceback
                 traceback.print_exc()
             
+            # Handle name confirmation (thumbs up after name entry)
+            if hasattr(self, 'crud_add_name_confirm_window') and self.crud_add_name_confirm_window:
+                try:
+                    if self.crud_add_name_confirm_window.winfo_exists() and not self.crud_add_name_confirmed:
+                        self._handle_name_confirmation(v)
+                except:
+                    pass
+            
+            # Handle price numpad button hover detection (hold for 2 seconds to select)
+            if hasattr(self, 'crud_add_price_numpad_window') and self.crud_add_price_numpad_window:
+                try:
+                    if self.crud_add_price_numpad_window.winfo_exists() and not self.crud_add_price_confirmed:
+                        self._handle_price_numpad_hover(v)
+                        self._handle_price_confirmation(v)
+                except:
+                    pass
+            
+            # Handle quantity detection
+            if hasattr(self, 'crud_add_quantity_window') and self.crud_add_quantity_window:
+                try:
+                    if self.crud_add_quantity_window.winfo_exists():
+                        self._handle_quantity_gestures(v)
+                except:
+                    pass
+            
+            # Quantity confirmation is now handled directly in _handle_quantity_gestures (no thumbs up needed)
+            
+            # Handle gender selection (finger counting 1-3)
+            if hasattr(self, 'crud_add_gender_window') and self.crud_add_gender_window:
+                try:
+                    if self.crud_add_gender_window.winfo_exists() and not self.crud_add_gender_confirmed:
+                        self._handle_gender_gestures(v)
+                except:
+                    pass
+            
+            # Update hand keyboard if it's open (for product name entry)
+            if hasattr(self, 'crud_add_name_keyboard') and self.crud_add_name_keyboard:
+                try:
+                    if self.crud_add_name_keyboard.win.winfo_exists():
+                        # Get hand position for keyboard
+                        if v.get("hand_landmarks") and len(v.get("hand_landmarks")) >= 9:
+                            index_tip = v["hand_landmarks"][8]
+                            hand_x = index_tip.x
+                            hand_y = index_tip.y
+                            
+                            # Get keyboard window position and size
+                            kb_win = self.crud_add_name_keyboard.win
+                            kb_win.update_idletasks()
+                            kb_x = kb_win.winfo_rootx()
+                            kb_y = kb_win.winfo_rooty()
+                            kb_w = kb_win.winfo_width()
+                            kb_h = kb_win.winfo_height()
+                            
+                            # Get screen dimensions
+                            screen_width = self.root.winfo_screenwidth()
+                            screen_height = self.root.winfo_screenheight()
+                            
+                            # Convert normalized hand position (0-1) to absolute screen coordinates
+                            screen_hand_x = hand_x * screen_width
+                            screen_hand_y = hand_y * screen_height
+                            
+                            # Convert to keyboard window-relative coordinates
+                            kb_rel_x = screen_hand_x - kb_x
+                            kb_rel_y = screen_hand_y - kb_y
+                            
+                            # Clamp to keyboard window bounds
+                            kb_rel_x = max(0, min(kb_w, kb_rel_x))
+                            kb_rel_y = max(0, min(kb_h, kb_rel_y))
+                            
+                            # Update keyboard with hand position
+                            self.crud_add_name_keyboard.update_pointing(kb_rel_x, kb_rel_y)
+                            
+                            # Draw pointer on keyboard canvas
+                            from app.universal_pointer import UniversalPointer
+                            self.crud_add_name_keyboard.pointer_id = UniversalPointer.draw_pointer_on_canvas(
+                                self.crud_add_name_keyboard.canvas, hand_x, hand_y,
+                                self.crud_add_name_keyboard.pointer_id
+                            )
+                            
+                            # Name confirmation is handled via on_name_confirm callback
+                            # which shows a confirmation dialog and waits for thumbs up
+                except Exception as e:
+                    print(f"Error updating admin keyboard: {e}")
+            
+            # Draw pointer using global overlay (works on ALL screens and popups)
+            if v.get("hand_landmarks") and len(v.get("hand_landmarks")) >= 9:
+                index_tip = v["hand_landmarks"][8]
+                # Use app instance's hand mouse if available
+                if hasattr(self, 'app_instance') and self.app_instance:
+                    if hasattr(self.app_instance, 'hand_mouse') and self.app_instance.hand_mouse:
+                        self.app_instance.hand_mouse.update_hand_position(index_tip.x, index_tip.y)
+            else:
+                # No hand detected - clear pointer
+                if hasattr(self, 'app_instance') and self.app_instance:
+                    if hasattr(self.app_instance, 'hand_mouse') and self.app_instance.hand_mouse:
+                        self.app_instance.hand_mouse.clear_pointer()
+            
             # Update camera preview
             rgb = cv2.cvtColor(frame_with_skeleton, cv2.COLOR_BGR2RGB)
             img = Image.fromarray(rgb).resize((400, 300))
@@ -1250,14 +1439,57 @@ CRUD Menu Selection:
                     self.hand_status.config(text="Hand detected", foreground="#B0B8C8")
             else:
                 self.hand_status.config(text="No hand detected", foreground="#B0B8C8")
+            
+            # Monitor face detection for auto-logout
+            face_detected = v.get("face_vec") is not None
+            current_time = time.time()
+            if face_detected:
+                if not hasattr(self, 'last_face_detection_time'):
+                    self.last_face_detection_time = current_time
+                else:
+                    self.last_face_detection_time = current_time
+            elif hasattr(self, 'last_face_detection_time') and self.last_face_detection_time is not None:
+                # Face not detected - check timeout
+                time_since_face = current_time - self.last_face_detection_time
+                if time_since_face >= 5.0:  # 5 seconds timeout
+                    # Auto-logout
+                    print(f"⚠ Face not detected for {time_since_face:.1f} seconds - auto-logging out...")
+                    self.logout()
+                    return
+            else:
+                # Initialize timer on first frame
+                self.last_face_detection_time = current_time
         except Exception as e:
             print(f"Update loop error: {e}")
         
         # Schedule next update
         self.root.after(80, self._update_loop)
     
+    def _switch_tab(self, tab_name):
+        """Switch to a different tab (button-based navigation)"""
+        # Hide all tabs
+        for tab in self.tabs.values():
+            tab.pack_forget()
+        
+        # Update button styles
+        if hasattr(self, 'nav_buttons'):
+            for name, btn in self.nav_buttons.items():
+                if name == tab_name:
+                    btn.config(bg="#F5F5F5", relief="sunken", bd=2)
+                else:
+                    btn.config(bg="#E0E0E0", relief="raised", bd=2)
+        
+        # Show selected tab
+        if tab_name in self.tabs:
+            self.tabs[tab_name].pack(fill="both", expand=True)
+            self.current_tab = tab_name
+            
+            # Reset CRUD mode when switching tabs
+            if tab_name != "CRUD":
+                self._reset_crud_mode()
+    
     def _on_tab_changed(self, event=None):
-        """Reset CRUD mode when switching tabs"""
+        """Reset CRUD mode when switching tabs (legacy - now handled by _switch_tab)"""
         # Always reset when tab changes
         self._reset_crud_mode()
     
@@ -1277,9 +1509,53 @@ CRUD Menu Selection:
         self.crud_add_fid_hold_start = None
         self.crud_add_captured_fid = None
         self.crud_add_captured_name = None
+        # Reset price/quantity dialog state
+        if hasattr(self, 'crud_add_price_numpad_window') and self.crud_add_price_numpad_window:
+            try:
+                if self.crud_add_price_numpad_window.winfo_exists():
+                    self.crud_add_price_numpad_window.destroy()
+            except:
+                pass
+        if hasattr(self, 'crud_add_price_confirm_window') and self.crud_add_price_confirm_window:
+            try:
+                if self.crud_add_price_confirm_window.winfo_exists():
+                    self.crud_add_price_confirm_window.destroy()
+            except:
+                pass
+        if hasattr(self, 'crud_add_quantity_window') and self.crud_add_quantity_window:
+            try:
+                if self.crud_add_quantity_window.winfo_exists():
+                    self.crud_add_quantity_window.destroy()
+            except:
+                pass
+        if hasattr(self, 'crud_add_final_confirm_window') and self.crud_add_final_confirm_window:
+            try:
+                if self.crud_add_final_confirm_window.winfo_exists():
+                    self.crud_add_final_confirm_window.destroy()
+            except:
+                pass
+        self.crud_add_price_confirm_start = None
+        self.crud_add_price_confirmed = False
+        self.crud_add_price_buttons = {}
+        self.crud_add_price_button_hold_start = {}
+        self.crud_add_price_current_selection = None
+        self.crud_add_quantity_gesture_start = None
+        self.crud_add_last_finger_count = None
+        self.crud_add_quantity_thumbs_start = None
+        self.crud_add_quantity_confirmed = False
+        self.crud_add_gender_gesture_start = None
+        self.crud_add_last_gender_finger_count = None
+        self.crud_add_gender_confirmed = False
         self.crud_add_captured_price = None
         self.crud_add_captured_quantity = None
         self.crud_add_captured_gender = None
+        # Close gender window if open
+        if hasattr(self, 'crud_add_gender_window') and self.crud_add_gender_window:
+            try:
+                if self.crud_add_gender_window.winfo_exists():
+                    self.crud_add_gender_window.destroy()
+            except:
+                pass
         self.crud_add_last_detected_sku = None
         self.crud_add_detected_object_name = "Detected Object"
         # Reset menu selection state
@@ -1306,17 +1582,10 @@ CRUD Menu Selection:
     def _handle_crud_gestures(self, v, frame):
         """Handle CRUD gestures in CRUD tab"""
         # Only handle CRUD gestures if we're in the CRUD tab
-        try:
-            current_tab = self.notebook.index(self.notebook.select())
-            crud_tab_index = self.notebook.index(self.crud_tab)
-            if current_tab != crud_tab_index:
-                # Not in CRUD tab, reset mode and don't handle gestures
-                if self.crud_mode is not None:
-                    self._reset_crud_mode()
-                return
-        except Exception as e:
-            # If we can't determine the tab, don't handle gestures
-            print(f"CRUD: Error checking tab: {e}")
+        if self.current_tab != "CRUD":
+            # Not in CRUD tab, reset mode and don't handle gestures
+            if self.crud_mode is not None:
+                self._reset_crud_mode()
             return
         
         # Debug: print when function is called
@@ -1560,147 +1829,229 @@ CRUD Menu Selection:
                 )
     
     def _show_add_product_dialogs(self):
-        """Show dialog boxes for product data input"""
-        # Dialog 1: Product Name
-        name_dialog = tk.Toplevel(self.root)
-        name_dialog.title("Enter Product Name")
-        name_dialog.geometry("350x150")
-        name_dialog.transient(self.root)
-        name_dialog.grab_set()
-        
-        ttk.Label(name_dialog, text="Enter product name:", font=("Arial", 11)).pack(pady=20)
-        
-        # Use detected object name as default, but allow user to edit
-        detected_name = getattr(self, 'crud_add_detected_object_name', 'Detected Object')
-        name_var = tk.StringVar(value=detected_name)  # Pre-fill with detected name
-        name_entry = ttk.Entry(name_dialog, textvariable=name_var, width=25, font=("Arial", 11))
-        name_entry.pack(pady=10)
-        name_entry.focus()
-        name_entry.select_range(0, tk.END)  # Select all text so user can easily edit
-        
-        def on_name_ok():
-            name = name_var.get().strip()
-            if not name:
+        """Show dialog boxes for product data input - using gaze keyboard for name"""
+        # Use gaze keyboard for product name with empty placeholder
+        def on_name_confirm(name):
+            if not name or not name.strip():
                 messagebox.showerror("Error", "Please enter a product name")
                 return
-            self.crud_add_captured_name = name
-            name_dialog.destroy()
-            self._show_price_dialog()
+            self.crud_add_captured_name = name.strip()
+            # Close keyboard and wait for thumbs up for 2 seconds to confirm name and go to price
+            if hasattr(self, 'crud_add_name_keyboard') and self.crud_add_name_keyboard:
+                try:
+                    if self.crud_add_name_keyboard.win.winfo_exists():
+                        self.crud_add_name_keyboard.win.destroy()
+                except:
+                    pass
+            self._wait_for_name_confirmation()
         
         def on_name_cancel():
-            name_dialog.destroy()
             self._reset_crud_mode()
         
-        btn_frame = ttk.Frame(name_dialog)
-        btn_frame.pack(pady=10)
-        ttk.Button(btn_frame, text="OK", command=on_name_ok).pack(side="left", padx=5)
-        ttk.Button(btn_frame, text="Cancel", command=on_name_cancel).pack(side="left", padx=5)
-        name_dialog.bind("<Return>", lambda e: on_name_ok())
+        # Open gaze keyboard for name entry with empty placeholder and 2 second dwell time
+        from app.gaze_keyboard import GazeKeyboard as HandKeyboard
+        self.crud_add_name_keyboard = HandKeyboard(self.root, on_name_confirm, initial_text="")
+        self.crud_add_name_keyboard.dwell_time = 2.0  # 2 seconds for name input
     
-    def _show_price_dialog(self):
-        """Show dialog box for price input"""
-        price_dialog = tk.Toplevel(self.root)
-        price_dialog.title("Enter Price")
-        price_dialog.geometry("350x150")
-        price_dialog.transient(self.root)
-        price_dialog.grab_set()
+    def _show_price_quantity_dialog(self):
+        """Show numpad for price selection, then quantity, then thumbs up to confirm"""
+        # First show numpad for price
+        self._show_price_numpad()
+    
+    def _show_price_numpad(self):
+        """Show numpad 1-20 for price selection with hold-to-select"""
+        numpad_win = tk.Toplevel(self.root)
+        numpad_win.title("Select Price")
+        numpad_win.geometry("800x700")
+        numpad_win.configure(bg="#FAF8F3")
+        numpad_win.transient(self.root)
         
-        ttk.Label(price_dialog, text="Enter product price:", font=("Arial", 11)).pack(pady=20)
+        # Center the window
+        numpad_win.update_idletasks()
+        x = (numpad_win.winfo_screenwidth() // 2) - (800 // 2)
+        y = (numpad_win.winfo_screenheight() // 2) - (700 // 2)
+        numpad_win.geometry(f"800x700+{x}+{y}")
         
-        price_var = tk.StringVar(value="1.00")
-        price_entry = ttk.Entry(price_dialog, textvariable=price_var, width=25, font=("Arial", 11))
-        price_entry.pack(pady=10)
-        price_entry.focus()
+        tk.Label(numpad_win, text="Select Price ($1-$10)", font=("Arial", 18, "bold"), 
+                bg="#FAF8F3", fg="#3D2F1F").pack(pady=20)
         
-        def on_price_ok():
+        # Display selected price
+        self.crud_add_price_var = tk.StringVar(value="$0.00")
+        price_display = tk.Label(numpad_win, textvariable=self.crud_add_price_var,
+                                font=("Arial", 32, "bold"), bg="#FFFFFF", fg="#2E7D32",
+                                relief="sunken", padx=40, pady=20, width=15)
+        price_display.pack(pady=20)
+        
+        # Instructions
+        tk.Label(numpad_win, text="Hold on a number for 2 seconds to select it", 
+                font=("Arial", 12), bg="#FAF8F3", fg="#666").pack(pady=5)
+        tk.Label(numpad_win, text="Hold thumbs up for 2 seconds to confirm price", 
+                font=("Arial", 12, "bold"), bg="#FAF8F3", fg="#4CAF50").pack(pady=5)
+        
+        # Create scrollable frame for buttons
+        canvas = tk.Canvas(numpad_win, bg="#FAF8F3", highlightthickness=0)
+        scrollbar = tk.Scrollbar(numpad_win, orient="vertical", command=canvas.yview)
+        button_frame = tk.Frame(canvas, bg="#FAF8F3")
+        
+        button_frame.bind(
+            "<Configure>",
+            lambda e: canvas.configure(scrollregion=canvas.bbox("all"))
+        )
+        
+        canvas.create_window((0, 0), window=button_frame, anchor="nw")
+        canvas.configure(yscrollcommand=scrollbar.set)
+        
+        canvas.pack(side="left", fill="both", expand=True, padx=20, pady=20)
+        scrollbar.pack(side="right", fill="y", pady=20)
+        
+        # Create buttons in a grid (4 columns) - store button references for hover detection
+        self.crud_add_price_buttons = {}
+        self.crud_add_price_button_hold_start = {}
+        
+        for i in range(1, 11):
+            row = (i - 1) // 4
+            col = (i - 1) % 4
+            btn = tk.Button(button_frame, text=str(i), 
+                          bg="#4A7C7E", fg="#FFFFFF", width=15, height=3, 
+                          font=("Arial", 16, "bold"), relief="raised", bd=3)
+            btn.grid(row=row, column=col, padx=10, pady=10)
+            self.crud_add_price_buttons[i] = btn
+        
+        # Add Clear button
+        clear_btn = tk.Button(button_frame, text="Clear", 
+                            bg="#FF6B6B", fg="#FFFFFF", width=15, height=3, 
+                            font=("Arial", 16, "bold"), relief="raised", bd=3)
+        clear_btn.grid(row=5, column=0, columnspan=2, padx=10, pady=10, sticky="ew")
+        self.crud_add_price_buttons["clear"] = clear_btn
+        
+        # Store references
+        self.crud_add_price_numpad_window = numpad_win
+        self.crud_add_price = 0.0  # Start at $0
+        self.crud_add_price_current_selection = None
+    
+    def _select_price_from_numpad(self, price):
+        """Select price from numpad after 2 second hold"""
+        if price == "clear":
+            self.crud_add_price = 0.0
+            self.crud_add_price_var.set("$0.00")
+            self.crud_add_price_current_selection = None
+        else:
+            # Convert to float and store
+            price_float = float(price)
+            self.crud_add_price = price_float
+            self.crud_add_price_var.set(f"${price_float:.2f}")
+            self.crud_add_price_current_selection = price
+            print(f"DEBUG: Price selected from numpad: ${price_float:.2f}")
+        # Reset hold timers
+        self.crud_add_price_button_hold_start = {}
+    
+    def _wait_for_name_confirmation(self):
+        """Wait for thumbs up for 2 seconds to confirm name and go to price"""
+        # Close name keyboard first
+        if hasattr(self, 'crud_add_name_keyboard') and self.crud_add_name_keyboard:
             try:
-                price = float(price_var.get())
-                if price < 0:
-                    messagebox.showerror("Error", "Price must be 0 or greater")
-                    return
-                self.crud_add_captured_price = price
-                price_dialog.destroy()
-                self._show_quantity_dialog()
-            except ValueError:
-                messagebox.showerror("Error", "Please enter a valid number")
+                if self.crud_add_name_keyboard.win.winfo_exists():
+                    self.crud_add_name_keyboard.win.destroy()
+            except:
+                pass
         
-        def on_price_cancel():
-            price_dialog.destroy()
-            self._reset_crud_mode()
+        confirm_win = tk.Toplevel(self.root)
+        confirm_win.title("Confirm Name")
+        confirm_win.geometry("400x200")
+        confirm_win.configure(bg="#FAF8F3")
+        confirm_win.transient(self.root)
         
-        btn_frame = ttk.Frame(price_dialog)
-        btn_frame.pack(pady=10)
-        ttk.Button(btn_frame, text="OK", command=on_price_ok).pack(side="left", padx=5)
-        ttk.Button(btn_frame, text="Cancel", command=on_price_cancel).pack(side="left", padx=5)
-        price_dialog.bind("<Return>", lambda e: on_price_ok())
+        tk.Label(confirm_win, text=f"Name: {self.crud_add_captured_name}", 
+                font=("Arial", 18, "bold"), bg="#FAF8F3", fg="#3D2F1F").pack(pady=30)
+        tk.Label(confirm_win, text="Hold thumbs up for 2 seconds to go to price", 
+                font=("Arial", 12, "bold"), bg="#FAF8F3", fg="#4CAF50").pack(pady=10)
+        
+        self.crud_add_name_confirm_window = confirm_win
+        self.crud_add_name_confirm_start = None
+        self.crud_add_name_confirmed = False
     
     def _show_quantity_dialog(self):
-        """Show dialog box for quantity input"""
-        quantity_dialog = tk.Toplevel(self.root)
-        quantity_dialog.title("Enter Quantity")
-        quantity_dialog.geometry("350x150")
-        quantity_dialog.transient(self.root)
-        quantity_dialog.grab_set()
+        """Show quantity prompt (finger counting)"""
+        qty_win = tk.Toplevel(self.root)
+        qty_win.title("Set Quantity")
+        qty_win.geometry("400x300")
+        qty_win.configure(bg="#FAF8F3")
+        qty_win.transient(self.root)
         
-        ttk.Label(quantity_dialog, text="Enter product quantity:", font=("Arial", 11)).pack(pady=20)
+        tk.Label(qty_win, text="Quantity (Show 1-8 fingers, hold for 2 seconds):", 
+                font=("Arial", 14, "bold"), bg="#FAF8F3", fg="#3D2F1F").pack(pady=20)
         
-        qty_var = tk.StringVar(value="10")
-        qty_entry = ttk.Entry(quantity_dialog, textvariable=qty_var, width=25, font=("Arial", 11))
-        qty_entry.pack(pady=10)
-        qty_entry.focus()
+        self.crud_add_quantity_var = tk.StringVar(value="0")
+        qty_display = tk.Label(qty_win, textvariable=self.crud_add_quantity_var,
+                              font=("Arial", 32, "bold"), bg="#FFFFFF", fg="#1976D2",
+                              relief="sunken", padx=30, pady=20, width=10)
+        qty_display.pack(pady=20)
         
-        def on_quantity_ok():
-            try:
-                quantity = int(qty_var.get())
-                if quantity < 0:
-                    messagebox.showerror("Error", "Quantity must be 0 or greater")
-                    return
-                self.crud_add_captured_quantity = quantity
-                quantity_dialog.destroy()
-                self._show_gender_dialog()
-            except ValueError:
-                messagebox.showerror("Error", "Please enter a valid number")
+        tk.Label(qty_win, text="Show 1-8 fingers (hold for 2 seconds to confirm)", 
+                font=("Arial", 11), bg="#FAF8F3", fg="#666").pack()
         
-        def on_quantity_cancel():
-            quantity_dialog.destroy()
-            self._reset_crud_mode()
+        # Store references
+        self.crud_add_quantity_window = qty_win
+        self.crud_add_quantity_gesture_start = None
+        self.crud_add_last_finger_count = None
+        self.crud_add_quantity = 0
+    
+    def _wait_for_final_confirmation(self):
+        """Wait for thumbs up to add product"""
+        confirm_win = tk.Toplevel(self.root)
+        confirm_win.title("Add Product")
+        confirm_win.geometry("450x250")
+        confirm_win.configure(bg="#FAF8F3")
+        confirm_win.transient(self.root)
         
-        btn_frame = ttk.Frame(quantity_dialog)
-        btn_frame.pack(pady=10)
-        ttk.Button(btn_frame, text="OK", command=on_quantity_ok).pack(side="left", padx=5)
-        ttk.Button(btn_frame, text="Cancel", command=on_quantity_cancel).pack(side="left", padx=5)
-        quantity_dialog.bind("<Return>", lambda e: on_quantity_ok())
+        tk.Label(confirm_win, text=f"Name: {self.crud_add_captured_name}", 
+                font=("Arial", 14), bg="#FAF8F3", fg="#3D2F1F").pack(pady=5)
+        tk.Label(confirm_win, text=f"Price: ${self.crud_add_captured_price:.2f}", 
+                font=("Arial", 14), bg="#FAF8F3", fg="#3D2F1F").pack(pady=5)
+        tk.Label(confirm_win, text=f"Quantity: {self.crud_add_captured_quantity}", 
+                font=("Arial", 14), bg="#FAF8F3", fg="#3D2F1F").pack(pady=5)
+        tk.Label(confirm_win, text="Hold thumbs up for 2 seconds to add product", 
+                font=("Arial", 12, "bold"), bg="#FAF8F3", fg="#4CAF50").pack(pady=20)
+        
+        self.crud_add_final_confirm_window = confirm_win
+        self.crud_add_final_confirm_start = None
+        self.crud_add_final_confirmed = False
     
     def _show_gender_dialog(self):
-        """Show dialog box for gender selection"""
-        gender_dialog = tk.Toplevel(self.root)
-        gender_dialog.title("Select Gender")
-        gender_dialog.geometry("350x150")
-        gender_dialog.transient(self.root)
-        gender_dialog.grab_set()
+        """Show dialog box for gender selection using finger counting (1=unisex, 2=male, 3=female)"""
+        gender_win = tk.Toplevel(self.root)
+        gender_win.title("Select Gender")
+        gender_win.geometry("500x400")
+        gender_win.configure(bg="#FAF8F3")
+        gender_win.transient(self.root)
         
-        ttk.Label(gender_dialog, text="Select product gender:", font=("Arial", 11)).pack(pady=20)
+        tk.Label(gender_win, text="Select Gender (Show fingers, hold for 2 seconds):", 
+                font=("Arial", 16, "bold"), bg="#FAF8F3", fg="#3D2F1F").pack(pady=20)
         
-        gender_var = tk.StringVar(value="unisex")
-        gender_combo = ttk.Combobox(gender_dialog, textvariable=gender_var, 
-                                   values=["male", "female", "unisex"], 
-                                   state="readonly", width=22, font=("Arial", 11))
-        gender_combo.pack(pady=10)
-        gender_combo.current(2)  # Default to unisex
+        # Instructions
+        instructions = tk.Label(gender_win, 
+                               text="1 finger = Unisex\n2 fingers = Male\n3 fingers = Female", 
+                               font=("Arial", 14), bg="#FAF8F3", fg="#666", justify="left")
+        instructions.pack(pady=10)
         
-        def on_gender_ok():
-            self.crud_add_captured_gender = gender_var.get()
-            gender_dialog.destroy()
-            self._create_product_from_add()
+        # Display selected gender
+        self.crud_add_gender_var = tk.StringVar(value="None")
+        gender_display = tk.Label(gender_win, textvariable=self.crud_add_gender_var,
+                                 font=("Arial", 32, "bold"), bg="#FFFFFF", fg="#9C27B0",
+                                 relief="sunken", padx=30, pady=20, width=15)
+        gender_display.pack(pady=30)
         
-        def on_gender_cancel():
-            gender_dialog.destroy()
-            self._reset_crud_mode()
+        tk.Label(gender_win, text="Hold finger count for 2 seconds to confirm", 
+                font=("Arial", 11), bg="#FAF8F3", fg="#666").pack()
         
-        btn_frame = ttk.Frame(gender_dialog)
-        btn_frame.pack(pady=10)
-        ttk.Button(btn_frame, text="OK", command=on_gender_ok).pack(side="left", padx=5)
-        ttk.Button(btn_frame, text="Cancel", command=on_gender_cancel).pack(side="left", padx=5)
+        # Store references
+        self.crud_add_gender_window = gender_win
+        self.crud_add_gender_gesture_start = None
+        self.crud_add_last_gender_finger_count = None
+        self.crud_add_gender_confirmed = False
+        
+        # Gender mapping
+        self.gender_map = {1: "unisex", 2: "male", 3: "female"}
     
     def _create_product_from_add(self):
         """Create product from ADD mode data"""
@@ -1709,11 +2060,29 @@ CRUD Menu Selection:
             import uuid
             sku = f"product_{uuid.uuid4().hex[:8]}"
             
-            # Save captured frame as image
-            image_filename = f"{sku}.jpg"
-            image_path = os.path.join(ASSETS_DIR, image_filename)
-            cv2.imwrite(image_path, self.crud_add_captured_frame)
-            print(f"Saved product image: {image_path}")
+            # Save captured frame as image (if available and valid)
+            image_filename = None
+            if hasattr(self, 'crud_add_captured_frame') and self.crud_add_captured_frame is not None:
+                # Check if frame is valid (not empty)
+                if self.crud_add_captured_frame.size > 0 and len(self.crud_add_captured_frame.shape) >= 2:
+                    image_filename = f"{sku}.jpg"
+                    image_path = os.path.join(ASSETS_DIR, image_filename)
+                    success = cv2.imwrite(image_path, self.crud_add_captured_frame)
+                    if success:
+                        print(f"Saved product image: {image_path}")
+                    else:
+                        print(f"Warning: Failed to save image to {image_path}, using default")
+                        image_filename = "default_product.jpg"
+                else:
+                    print("Warning: Captured frame is empty or invalid, using default image")
+                    image_filename = "default_product.jpg"
+            else:
+                print("Warning: No captured frame available, using default image")
+                image_filename = "default_product.jpg"
+            
+            # Ensure we have an image filename
+            if not image_filename:
+                image_filename = "default_product.jpg"
             
             # Create product in database
             self.db.product_create(
@@ -1726,7 +2095,7 @@ CRUD Menu Selection:
                 self.crud_add_captured_quantity
             )
             
-            messagebox.showinfo("Success", f"Product {self.crud_add_captured_name} added to market!")
+            self._show_auto_dismiss_popup("Success", f"Product {self.crud_add_captured_name} added to market!")
             
             # Reset state completely
             self._reset_crud_mode()
@@ -1737,6 +2106,284 @@ CRUD Menu Selection:
         except Exception as e:
             messagebox.showerror("Error", f"Failed to create product: {e}")
             print(f"Error creating product: {e}")
+    
+    def _draw_pointer_on_admin_popups(self, hand_x, hand_y):
+        """Draw pointer on all admin popup windows"""
+        from app.universal_pointer import UniversalPointer
+        if not hasattr(self, 'pointer_ids'):
+            self.pointer_ids = {}
+        
+        # Draw on price/quantity dialog
+        if hasattr(self, 'crud_add_price_qty_dialog') and self.crud_add_price_qty_dialog:
+            try:
+                if self.crud_add_price_qty_dialog.winfo_exists():
+                    for widget in self.crud_add_price_qty_dialog.winfo_children():
+                        if isinstance(widget, tk.Canvas):
+                            pointer_key = f'admin_price_qty_{id(widget)}'
+                            self.pointer_ids[pointer_key] = UniversalPointer.draw_pointer_on_canvas(
+                                widget, hand_x, hand_y, self.pointer_ids.get(pointer_key)
+                            )
+                            break
+            except:
+                pass
+        
+        # Draw on all other admin Toplevel windows
+        for child in self.root.winfo_children():
+            if isinstance(child, tk.Toplevel):
+                try:
+                    if child.winfo_exists():
+                        # Skip known windows
+                        if (hasattr(self, 'crud_add_price_qty_dialog') and child == self.crud_add_price_qty_dialog):
+                            continue
+                        
+                        # Find canvas in this window
+                        for widget in child.winfo_children():
+                            if isinstance(widget, tk.Canvas):
+                                pointer_key = f'admin_popup_{id(widget)}'
+                                self.pointer_ids[pointer_key] = UniversalPointer.draw_pointer_on_canvas(
+                                    widget, hand_x, hand_y, self.pointer_ids.get(pointer_key)
+                                )
+                                break
+                except:
+                    pass
+    
+    def _handle_name_confirmation(self, v):
+        """Handle thumbs up for 2 seconds to confirm name and go to price"""
+        thumbs_up = v.get("thumbs_up", False) or v.get("thumbs_confirmed", False)
+        current_time = time.time()
+        
+        if thumbs_up:
+            if self.crud_add_name_confirm_start is None:
+                self.crud_add_name_confirm_start = current_time
+            else:
+                elapsed = current_time - self.crud_add_name_confirm_start
+                if elapsed >= 2.0:  # 2 seconds
+                    # Name confirmed - go to price
+                    self.crud_add_name_confirmed = True
+                    if hasattr(self, 'crud_add_name_confirm_window'):
+                        self.crud_add_name_confirm_window.destroy()
+                    # Move to price numpad
+                    self._show_price_numpad()
+        else:
+            # Reset if thumbs up not detected
+            self.crud_add_name_confirm_start = None
+    
+    def _handle_price_numpad_hover(self, v):
+        """Handle hover detection on numpad buttons - hold for 2 seconds to select"""
+        if not hasattr(self, 'crud_add_price_buttons') or not self.crud_add_price_buttons:
+            return
+        
+        # Get hand position
+        hand_landmarks = v.get("hand_landmarks")
+        if not hand_landmarks or len(hand_landmarks) < 9:
+            # No hand detected - reset all hold timers
+            self.crud_add_price_button_hold_start = {}
+            # Reset button styles
+            for key, btn in self.crud_add_price_buttons.items():
+                if key == "clear":
+                    btn.config(bg="#FF6B6B", relief="raised")
+                else:
+                    btn.config(bg="#4A7C7E", relief="raised")
+            return
+        
+        index_tip = hand_landmarks[8]
+        hand_x = index_tip.x
+        hand_y = index_tip.y
+        
+        # Convert to screen coordinates
+        if hasattr(self, 'crud_add_price_numpad_window') and self.crud_add_price_numpad_window:
+            try:
+                win = self.crud_add_price_numpad_window
+                if not win.winfo_exists():
+                    return
+                
+                win.update_idletasks()
+                win_x = win.winfo_rootx()
+                win_y = win.winfo_rooty()
+                win_w = win.winfo_width()
+                win_h = win.winfo_height()
+                
+                screen_hand_x = int(hand_x * win_w) + win_x
+                screen_hand_y = int(hand_y * win_h) + win_y
+                
+                # Check which button is being hovered
+                current_time = time.time()
+                hovered_button = None
+                
+                for btn_key, btn in self.crud_add_price_buttons.items():
+                    try:
+                        btn_x = btn.winfo_rootx()
+                        btn_y = btn.winfo_rooty()
+                        btn_w = btn.winfo_width()
+                        btn_h = btn.winfo_height()
+                        
+                        if (btn_x <= screen_hand_x <= btn_x + btn_w and 
+                            btn_y <= screen_hand_y <= btn_y + btn_h):
+                            hovered_button = btn_key
+                            break
+                    except:
+                        continue
+                
+                if hovered_button:
+                    # Hand is hovering over a button
+                    if hovered_button not in self.crud_add_price_button_hold_start:
+                        self.crud_add_price_button_hold_start[hovered_button] = current_time
+                        # Highlight button
+                        if hovered_button == "clear":
+                            self.crud_add_price_buttons[hovered_button].config(bg="#FF8E8E", relief="sunken")
+                        else:
+                            self.crud_add_price_buttons[hovered_button].config(bg="#6B9FA3", relief="sunken")
+                    else:
+                        hold_duration = current_time - self.crud_add_price_button_hold_start[hovered_button]
+                        if hold_duration >= 2.0:  # 2 seconds
+                            # Button selected
+                            self._select_price_from_numpad(hovered_button)
+                            # Reset all button styles
+                            for key, btn in self.crud_add_price_buttons.items():
+                                if key == "clear":
+                                    btn.config(bg="#FF6B6B", relief="raised")
+                                else:
+                                    btn.config(bg="#4A7C7E", relief="raised")
+                else:
+                    # Not hovering over any button - reset all timers and styles
+                    self.crud_add_price_button_hold_start = {}
+                    for key, btn in self.crud_add_price_buttons.items():
+                        if key == "clear":
+                            btn.config(bg="#FF6B6B", relief="raised")
+                        else:
+                            btn.config(bg="#4A7C7E", relief="raised")
+            except Exception as e:
+                print(f"Error in price numpad hover: {e}")
+    
+    def _handle_price_confirmation(self, v):
+        """Handle thumbs up for 2 seconds to confirm price selection"""
+        thumbs_up = v.get("thumbs_up", False) or v.get("thumbs_confirmed", False)
+        current_time = time.time()
+        
+        if thumbs_up:
+            if self.crud_add_price_confirm_start is None:
+                self.crud_add_price_confirm_start = current_time
+            else:
+                elapsed = current_time - self.crud_add_price_confirm_start
+                if elapsed >= 2.0:  # 2 seconds
+                    # Price confirmed - save it and proceed
+                    # Ensure price is valid (not 0 unless explicitly cleared)
+                    if self.crud_add_price <= 0:
+                        print(f"WARNING: Price is {self.crud_add_price}, but should be > 0. Current selection: {getattr(self, 'crud_add_price_current_selection', None)}")
+                        return  # Don't proceed if price is invalid
+                    self.crud_add_captured_price = self.crud_add_price
+                    print(f"DEBUG: Price confirmed and saved: ${self.crud_add_captured_price:.2f}")
+                    self.crud_add_price_confirmed = True
+                    # Close numpad window
+                    if hasattr(self, 'crud_add_price_numpad_window') and self.crud_add_price_numpad_window:
+                        try:
+                            if self.crud_add_price_numpad_window.winfo_exists():
+                                self.crud_add_price_numpad_window.destroy()
+                        except:
+                            pass
+                    self.crud_add_price_numpad_window = None
+                    self.crud_add_price_buttons = {}
+                    self.crud_add_price_button_hold_start = {}
+                    # Move to quantity dialog
+                    self._show_quantity_dialog()
+        else:
+            # Reset if thumbs up not detected
+            self.crud_add_price_confirm_start = None
+    
+    def _handle_quantity_gestures(self, v):
+        """Handle finger counting for quantity - same as cart mode"""
+        current_time = time.time()
+        # Use the same finger_count from vision engine as cart mode
+        finger_count = v.get("finger_count", 0)
+        
+        if 1 <= finger_count <= 8:  # Same range as cart mode
+            # Update display immediately
+            self.crud_add_quantity = finger_count
+            self.crud_add_quantity_var.set(str(finger_count))
+            
+            if finger_count == self.crud_add_last_finger_count:
+                # Same finger count - check if held for 2 seconds (like cart mode)
+                if self.crud_add_quantity_gesture_start is None:
+                    self.crud_add_quantity_gesture_start = current_time
+                else:
+                    hold_duration = current_time - self.crud_add_quantity_gesture_start
+                    if hold_duration >= 2.0:  # 2 seconds like cart mode
+                        # Quantity confirmed - go directly to gender selection
+                        self.crud_add_captured_quantity = finger_count
+                        self.crud_add_quantity_gesture_start = None
+                        # Close quantity window and go to gender
+                        if hasattr(self, 'crud_add_quantity_window') and self.crud_add_quantity_window:
+                            try:
+                                if self.crud_add_quantity_window.winfo_exists():
+                                    self.crud_add_quantity_window.destroy()
+                            except:
+                                pass
+                        self.crud_add_quantity_window = None
+                        # Move directly to gender selection
+                        self._show_gender_dialog()
+            else:
+                # Finger count changed - reset timer
+                self.crud_add_last_finger_count = finger_count
+                self.crud_add_quantity_gesture_start = current_time
+        else:
+            # No valid finger count - reset
+            self.crud_add_last_finger_count = None
+            self.crud_add_quantity_gesture_start = None
+    
+    def _handle_quantity_confirmation(self, v):
+        """Handle thumbs up for 2 seconds to confirm quantity and go to gender"""
+        thumbs_up = v.get("thumbs_up", False) or v.get("thumbs_confirmed", False)
+        current_time = time.time()
+        
+        if thumbs_up:
+            if not hasattr(self, 'crud_add_quantity_thumbs_start'):
+                self.crud_add_quantity_thumbs_start = current_time
+            else:
+                elapsed = current_time - self.crud_add_quantity_thumbs_start
+                if elapsed >= 2.0:  # 2 seconds
+                    # Quantity confirmed - go to gender selection
+                    self.crud_add_quantity_confirmed = True
+                    if hasattr(self, 'crud_add_quantity_window'):
+                        self.crud_add_quantity_window.destroy()
+                    # Show gender dialog
+                    self._show_gender_dialog()
+        else:
+            # Reset if thumbs up not detected
+            if hasattr(self, 'crud_add_quantity_thumbs_start'):
+                self.crud_add_quantity_thumbs_start = None
+    
+    def _handle_gender_gestures(self, v):
+        """Handle finger counting for gender selection (1=unisex, 2=male, 3=female)"""
+        current_time = time.time()
+        finger_count = v.get("finger_count", 0)
+        
+        if 1 <= finger_count <= 3:
+            # Update display immediately
+            gender_name = self.gender_map.get(finger_count, "None")
+            self.crud_add_gender_var.set(gender_name.capitalize())
+            
+            if finger_count == self.crud_add_last_gender_finger_count:
+                # Same finger count - check if held for 2 seconds
+                if self.crud_add_gender_gesture_start is None:
+                    self.crud_add_gender_gesture_start = current_time
+                else:
+                    hold_duration = current_time - self.crud_add_gender_gesture_start
+                    if hold_duration >= 2.0:  # 2 seconds
+                        # Gender confirmed - add product
+                        self.crud_add_captured_gender = gender_name
+                        self.crud_add_gender_confirmed = True
+                        if hasattr(self, 'crud_add_gender_window'):
+                            self.crud_add_gender_window.destroy()
+                        # Create product
+                        self._create_product_from_add()
+            else:
+                # Finger count changed - reset timer
+                self.crud_add_last_gender_finger_count = finger_count
+                self.crud_add_gender_gesture_start = current_time
+        else:
+            # Invalid finger count - reset
+            self.crud_add_last_gender_finger_count = None
+            self.crud_add_gender_gesture_start = None
     
     def _handle_delete_mode(self, v):
         """Handle delete mode gestures - use TUIO to select product"""
@@ -1798,7 +2445,7 @@ CRUD Menu Selection:
                             # Confirm deletion
                             try:
                                 self.db.product_delete(detected_product["sku"])
-                                messagebox.showinfo("Success", f"Product {detected_product['name']} deleted!")
+                                self._show_auto_dismiss_popup("Success", f"Product {detected_product['name']} deleted!")
                                 self._reset_crud_mode()  # Reset completely after deletion
                                 self._refresh_crud_products()
                                 self._refresh_products()
@@ -1916,7 +2563,7 @@ CRUD Menu Selection:
                                 self.crud_selected_product["sku"],
                                 quantity=qty_fingers
                             )
-                            messagebox.showinfo("Success", f"Updated {self.crud_selected_product['name']} quantity to {qty_fingers}!")
+                            self._show_auto_dismiss_popup("Success", f"Updated {self.crud_selected_product['name']} quantity to {qty_fingers}!")
                             self._reset_crud_mode()  # Reset completely after update
                             self._refresh_crud_products()
                             self._refresh_products()

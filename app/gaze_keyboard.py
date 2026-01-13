@@ -13,7 +13,7 @@ class GazeKeyboard:
         self.text = initial_text
         self.selected_key = None
         self.last_key_time = {}
-        self.dwell_time = 2.0  # 2 seconds to hold gaze on a key
+        self.dwell_time = 1.5  # Default 1.5 seconds, can be changed for name input (2 seconds)
         self.parent = parent
         self.hovered_key = None
         self.circle_id = None  # Canvas circle ID for visual feedback
@@ -34,9 +34,10 @@ class GazeKeyboard:
         # Progress tracking for visual feedback
         self.progress_bar_id = None
         self.progress_start_time = None
+        self.pointer_id = None  # For drawing pointer on keyboard canvas
         
         self.win = tk.Toplevel(parent)
-        self.win.title("Gaze Keyboard (Pupil Tracking)")  # Always set title to prevent "tk" popup
+        self.win.title("Hand Keyboard")  # Always set title to prevent "tk" popup
         
         # Make fullscreen for better accuracy - larger keys are easier to target
         self.win.state('zoomed')  # Maximized on Windows
@@ -180,7 +181,7 @@ class GazeKeyboard:
         
         # Instructions - larger font for fullscreen
         inst_font_size = max(14, int(12 * scale_factor))
-        inst_label = tk.Label(self.win, text="Look at a letter with your eyes and hold for 2 seconds OR blink to type it. Thumbs up when done.", 
+        inst_label = tk.Label(self.win, text="Point at a letter with your hand and hold for 1.5 seconds to type it. Thumbs up to confirm.", 
                              font=("Arial", inst_font_size, "bold"), fg="#2E7D32")
         inst_label.pack(pady=10)
         

@@ -25,6 +25,7 @@ from app.trajectory import TrajectoryClassifier
 from app.context_awareness import ContextAwarenessService
 from app.admin_gui import AdminGUI
 from app.gaze_keyboard import GazeKeyboard
+from app.hand_pointer import HandPointer
 
 
 def vec_dist(a: np.ndarray, b: np.ndarray) -> float:
@@ -83,6 +84,13 @@ class SupermarketApp:
         # -------- Gaze Smoothing --------
         from collections import deque
         self.gaze_history = deque(maxlen=8)  # Smooth gaze position for red dot
+        
+        # -------- Hand Pointer System --------
+        # Visual cursor drawn directly on main shopping canvas
+        self.hand_pointer_id = None  # Canvas object id for red cursor
+        self.hand_pointer = None  # Legacy field (no longer used for drawing)
+        self.last_face_detection_time = None  # Track face detection for auto-logout
+        self.face_not_detected_timeout = 5.0  # Logout after 5 seconds without face
 
         # -------- Interaction state --------
         self.menu_angle = 0.0
@@ -155,12 +163,17 @@ class SupermarketApp:
             style.configure("Admin.TLabelFrame", background="#F5F5F5", foreground="#333")
             style.configure("Admin.TLabel", background="#F5F5F5", foreground="#333")
             style.configure("Admin.TNotebook", background="#F5F5F5")
-            style.configure("Admin.TNotebook.Tab", background="#E0E0E0", padding=[20, 10], foreground="#333")
+            style.configure("Admin.TNotebook.Tab", background="#E0E0E0", padding=[40, 15], foreground="#333", font=("Arial", 12, "bold"))
             style.map("Admin.TNotebook.Tab", background=[("selected", "#F5F5F5")])
             style.configure("Admin.TButton", background="#4CAF50", foreground="white")
         except Exception as e:
             print(f"Warning: Could not configure Admin styles: {e}")
 
+        # Create hand mouse system (hand acts as mouse cursor with click simulation)
+        from app.hand_mouse import HandMouse
+        self.hand_mouse = HandMouse(self.root)
+        self.hand_mouse.create_overlay()
+        
         self._load_images()
         self._build_login()
 
@@ -195,6 +208,8 @@ class SupermarketApp:
         # Stop all loops by setting flags that loops check
         if hasattr(self, 'signin_user_type'):
             self.signin_user_type = None
+        if hasattr(self, 'login_loop_active'):
+            self.login_loop_active = False
         # NOTE: authenticated flag should be set BEFORE calling _clear_root for admin
         # Don't reset it here if it's already True (admin login)
         if hasattr(self, 'authenticated') and not self.authenticated:
@@ -283,6 +298,12 @@ class SupermarketApp:
                                  bg="#4A7C7E", fg="#FFFFFF", activebackground="#3A6C6E",
                                  relief="raised", cursor="hand2", bd=4)
             signin_btn.pack(pady=10)
+            
+            # Register buttons with hand pointer system
+            if self.hand_pointer:
+                self.hand_pointer.register_widget(signup_btn)
+                self.hand_pointer.register_widget(signin_admin_btn)
+                self.hand_pointer.register_widget(signin_btn)
         else:
             # Camera not available - show retry button
             retry_btn = tk.Button(btn_frame, text="🔄 Retry Camera", command=self.retry_camera_detection,
@@ -296,10 +317,79 @@ class SupermarketApp:
                                bg="#6B6B6B", fg="#FFFFFF", activebackground="#5A5A5A",
                                relief="raised", cursor="hand2", bd=4)
             test_btn.pack(pady=10)
+            
+            # Register buttons with hand pointer system
+            if self.hand_pointer:
+                self.hand_pointer.register_widget(retry_btn)
+                self.hand_pointer.register_widget(test_btn)
         
         # Footer with status - dark text for clarity
         tk.Label(frm, text="Camera status: " + ("✓ Ready" if self.camera_available else "⚠ Not available"),
                 foreground="#5C4A3A", font=("Arial", 9, "bold"), bg="#F5F1E8").pack(pady=8)
+        
+        # Create canvas for pointer drawing AFTER all widgets are packed
+        # Draw directly on root window using a canvas (like customer UI draws on main canvas)
+        # Create canvas as child of root, place it behind everything
+        self.login_canvas = tk.Canvas(self.root, bg="#F5F1E8", highlightthickness=0)
+        self.login_canvas.place(x=0, y=0, relwidth=1, relheight=1)
+        # Make canvas non-interactive so clicks pass through to buttons
+        self.login_canvas.bind("<Button-1>", lambda e: None)
+        self.login_canvas.bind("<Button-2>", lambda e: None)
+        self.login_canvas.bind("<Button-3>", lambda e: None)
+        # Try to lower canvas widget (use root's lower method)
+        try:
+            # In Tkinter, we can't directly lower a widget, but we can ensure main_frame is on top
+            main_frame.lift()
+        except:
+            pass
+        
+        # Start login loop for pointer drawing
+        self.login_loop_active = True
+        self.root.after(200, self._login_loop)  # Start after canvas is created
+    
+    def _login_loop(self):
+        """Login screen loop for pointer drawing"""
+        if not self.login_loop_active:
+            return
+        
+        # Check if we're still on login screen (not authenticated, no signin_user_type)
+        if hasattr(self, 'authenticated') and self.authenticated:
+            self.login_loop_active = False
+            return
+        if hasattr(self, 'signin_user_type') and self.signin_user_type is not None:
+            self.login_loop_active = False
+            return
+        
+        # Draw pointer directly on root window (same approach as customer UI)
+        # Check if we can draw on root
+        try:
+            if not hasattr(self, 'root') or not self.root.winfo_exists():
+                self.login_loop_active = False
+                return
+        except:
+            self.login_loop_active = False
+            return
+        
+        # Read camera and draw pointer
+        if self.camera_available and self.vision.cap is not None:
+            ok, frame = self.vision.read()
+            if ok and frame is not None:
+                try:
+                    v = self.vision.process(frame)
+                    # Use hand mouse system (hand acts as mouse cursor with click simulation)
+                    if v.get("hand_landmarks") and len(v.get("hand_landmarks")) >= 9:
+                        index_tip = v["hand_landmarks"][8]
+                        if hasattr(self, 'hand_mouse') and self.hand_mouse:
+                            self.hand_mouse.update_hand_position(index_tip.x, index_tip.y)
+                    else:
+                        # No hand detected - clear pointer
+                        if hasattr(self, 'hand_mouse') and self.hand_mouse:
+                            self.hand_mouse.clear_pointer()
+                except Exception as e:
+                    print(f"Error in login loop pointer drawing: {e}")
+        
+        # Schedule next update
+        self.root.after(80, self._login_loop)
     
     # =========================
     # SIGN UP SCREEN
@@ -361,6 +451,8 @@ class SupermarketApp:
         canvas_frame.pack(fill="both", expand=True, padx=40, pady=30)
         
         canvas = tk.Canvas(canvas_frame, bg="#FAF8F3", highlightthickness=0)
+        # Store reference to signup canvas for pointer drawing (like customer UI self.canvas)
+        self.signup_canvas = canvas
         scrollbar = tk.Scrollbar(canvas_frame, orient="vertical", command=canvas.yview)
         scrollable_frame = tk.Frame(canvas, bg="#FAF8F3", padx=30, pady=30)
         
@@ -380,6 +472,19 @@ class SupermarketApp:
         
         canvas.pack(side="left", fill="both", expand=True)
         scrollbar.pack(side="right", fill="y")
+        
+        # Create full-screen canvas for pointer drawing (like customer UI self.canvas)
+        # This will be behind all widgets but pointer will be visible
+        self.signup_pointer_canvas = tk.Canvas(self.root, bg="#F5F1E8", highlightthickness=0)
+        self.signup_pointer_canvas.place(x=0, y=0, relwidth=1, relheight=1)
+        self.signup_pointer_canvas.bind("<Button-1>", lambda e: None)
+        self.signup_pointer_canvas.bind("<Button-2>", lambda e: None)
+        self.signup_pointer_canvas.bind("<Button-3>", lambda e: None)
+        # Ensure main_frame is on top
+        try:
+            main_frame.lift()
+        except:
+            pass
         
         # Bind mousewheel to canvas
         def _on_mousewheel(event):
@@ -562,6 +667,16 @@ class SupermarketApp:
                         if   v.get("hand_landmarks"):
                             landmarks = v["hand_landmarks"]
                             
+                            # Draw pointer using global overlay (works on ALL screens)
+                            if len(landmarks) >= 9:
+                                index_tip = landmarks[8]
+                                if hasattr(self, 'hand_mouse') and self.hand_mouse:
+                                    self.hand_mouse.update_hand_position(index_tip.x, index_tip.y)
+                            else:
+                                # No hand detected - clear pointer
+                                if hasattr(self, 'hand_mouse') and self.hand_mouse:
+                                    self.hand_mouse.clear_pointer()
+                            
                             # Draw hand landmarks (green dots)
                             for i, lm in enumerate(landmarks):
                                 lx = int(lm.x * w)
@@ -715,7 +830,7 @@ class SupermarketApp:
         self._gaze_keyboard_loop()
     
     def _gaze_keyboard_loop(self):
-        """Update gaze keyboard with pupil-based eye tracking"""
+        """Update keyboard with PUPIL GAZE tracking (not hand) for signup"""
         if   hasattr(self, 'hand_keyboard') and self.hand_keyboard.win.winfo_exists() and self.hand_keyboard_active:
             ok, frame = self.vision.read()
             if   ok and frame is not None:
@@ -727,58 +842,46 @@ class SupermarketApp:
                     self.hand_keyboard_active = False
                     return
                 
-                # Use pupil-based gaze tracking for keyboard interaction
+                # Use PUPIL GAZE for keyboard interaction (not hand) - for signup only
                 gaze_point = v.get("gaze_point")
                 pupils_located = v.get("pupils_located", False)
                 
-                # Initialize gaze history for smoothing (like gazetest.py)
+                # Initialize gaze history for smoothing
                 if not hasattr(self, '_gaze_kb_history'):
                     self._gaze_kb_history = []
                 
-                # Debug: Print occasionally to diagnose gaze keyboard
-                if not hasattr(self, '_last_gaze_kb_debug'):
-                    self._last_gaze_kb_debug = 0
-                if time.time() - self._last_gaze_kb_debug > 2.0:  # Print every 2 seconds
-                    print(f"DEBUG Gaze Keyboard Loop: gaze_point={gaze_point}, pupils_located={pupils_located}")
-                    if gaze_point:
-                        print(f"  Gaze coordinates: ({gaze_point[0]:.3f}, {gaze_point[1]:.3f})")
-                    if not pupils_located:
-                        print(f"  ⚠ WARNING: Pupils not located - keyboard won't work!")
-                    self._last_gaze_kb_debug = time.time()
-                
-                if   gaze_point and pupils_located:
-                    # Use improved PupilTracker (same as gazetest.py - pure pupil tracking, no head movement)
-                    gx, gy = gaze_point  # Normalized coordinates (0-1) - already reversed in pupil_tracker
-                    # NOTE: Coordinate reversal is now handled in pupil_tracker.process(), don't reverse again
+                if gaze_point and pupils_located:
+                    gx, gy = gaze_point
                     
                     # Clamp to valid range (0-1)
                     gx = max(0.0, min(1.0, gx))
                     gy = max(0.0, min(1.0, gy))
                     
-                    # Add to gaze history for smoothing (reduced buffer for faster response)
-                    self._gaze_kb_history.append((gx, gy))
-                    # Keep only last 10 frames for smoothing (reduced from 20 for faster response)
+                    # Reverse horizontal coordinate (camera is mirrored)
+                    gx_reversed = 1.0 - gx
+                    
+                    # Add to gaze history for smoothing
+                    self._gaze_kb_history.append((gx_reversed, gy))
+                    # Keep only last 10 frames for smoothing
                     if len(self._gaze_kb_history) > 10:
                         self._gaze_kb_history.pop(0)
                     
-                    # Apply exponential weighted moving average for smoothing (like gazetest.py)
+                    # Apply exponential weighted moving average for smoothing
                     import numpy as np
-                    if len(self._gaze_kb_history) >= 3:  # Need at least 3 frames for smoothing
-                        # Use lighter smoothing for faster response (less aggressive)
-                        weights = np.exp(np.linspace(-1, 0, len(self._gaze_kb_history)))  # Less weight on old frames
+                    if len(self._gaze_kb_history) >= 3:
+                        weights = np.exp(np.linspace(-1, 0, len(self._gaze_kb_history)))
                         weights = weights / weights.sum()
                         
                         smoothed_x = np.sum([p[0] * w for p, w in zip(self._gaze_kb_history, weights)])
                         smoothed_y = np.sum([p[1] * w for p, w in zip(self._gaze_kb_history, weights)])
                         smoothed_gaze = (smoothed_x, smoothed_y)
                     elif len(self._gaze_kb_history) > 0:
-                        # Use simple average if not enough frames
                         smoothed_gaze = (
                             np.mean([p[0] for p in self._gaze_kb_history]),
                             np.mean([p[1] for p in self._gaze_kb_history])
                         )
                     else:
-                        smoothed_gaze = (gx, gy)
+                        smoothed_gaze = (gx_reversed, gy)
                     
                     # Get keyboard window position and size
                     try:
@@ -797,12 +900,12 @@ class SupermarketApp:
                             kb_x = 0
                             kb_y = 0
                         
-                        if   kb_w > 1 and kb_h > 1:
+                        if kb_w > 1 and kb_h > 1:
                             # Get screen dimensions
                             screen_width = self.root.winfo_screenwidth()
                             screen_height = self.root.winfo_screenheight()
                             
-                            # Convert normalized gaze (0-1) to absolute screen coordinates
+                            # Convert normalized gaze position (0-1) to absolute screen coordinates
                             screen_gaze_x = smoothed_gaze[0] * screen_width
                             screen_gaze_y = smoothed_gaze[1] * screen_height
                             
@@ -814,47 +917,8 @@ class SupermarketApp:
                             kb_rel_x = max(0, min(kb_w, kb_rel_x))
                             kb_rel_y = max(0, min(kb_h, kb_rel_y))
                             
-                            # Debug: Print coordinates occasionally with key detection info
-                            if time.time() - self._last_gaze_kb_debug > 2.0:
-                                print(f"  Gaze keyboard: normalized=({smoothed_gaze[0]:.3f},{smoothed_gaze[1]:.3f}), screen=({screen_gaze_x:.0f},{screen_gaze_y:.0f}), kb_pos=({kb_x},{kb_y}), kb_size=({kb_w},{kb_h}), kb_rel=({kb_rel_x:.0f},{kb_rel_y:.0f})")
-                            
-                            # Update keyboard with smoothed gaze position (window-relative coordinates)
+                            # Update keyboard with gaze position (window-relative coordinates)
                             self.hand_keyboard.update_pointing(kb_rel_x, kb_rel_y)
-                            
-                            # Check for blinking - detect if eyes are closed
-                            # Check if GazeTracking is available and has blinking detection
-                            is_blinking = False
-                            if hasattr(self.vision, 'gaze_tracker') and self.vision.gaze_tracker:
-                                try:
-                                    is_blinking = self.vision.gaze_tracker.is_blinking()
-                                except:
-                                    pass
-                            
-                            # Also check eye openness from vision output
-                            if not is_blinking:
-                                # Check if pupils_located is False (might indicate eyes closed)
-                                # Or check for eye openness in vision output
-                                face_landmarks = v.get("face_landmarks")
-                                if face_landmarks:
-                                    # Simple eye openness check using MediaPipe landmarks
-                                    try:
-                                        # Get eye landmarks (approximate)
-                                        left_eye_top = face_landmarks[159].y
-                                        left_eye_bottom = face_landmarks[145].y
-                                        right_eye_top = face_landmarks[386].y
-                                        right_eye_bottom = face_landmarks[374].y
-                                        
-                                        left_eye_openness = abs(left_eye_top - left_eye_bottom)
-                                        right_eye_openness = abs(right_eye_top - right_eye_bottom)
-                                        
-                                        # If eyes are very closed, consider it blinking
-                                        if left_eye_openness < 0.01 and right_eye_openness < 0.01:
-                                            is_blinking = True
-                                    except:
-                                        pass
-                            
-                            # Update keyboard with blinking state
-                            self.hand_keyboard.update_blinking(is_blinking)
                     except Exception as e:
                         print(f"Gaze keyboard error: {e}")
                         import traceback
@@ -863,12 +927,12 @@ class SupermarketApp:
                     # No gaze detected - clear circle and reset history
                     if hasattr(self, '_gaze_kb_history'):
                         self._gaze_kb_history.clear()
-                    if   hasattr(self, 'hand_keyboard') and self.hand_keyboard.win.winfo_exists():
+                    if hasattr(self, 'hand_keyboard') and self.hand_keyboard.win.winfo_exists():
                         self.hand_keyboard.update_pointing(-1, -1)  # Clear selection
                     # Not pointing - clear any hover
-                    if   hasattr(self, 'hand_keyboard') and hasattr(self.hand_keyboard, 'hovered_key'):
+                    if hasattr(self, 'hand_keyboard') and hasattr(self.hand_keyboard, 'hovered_key'):
                         self.hand_keyboard.hovered_key = None
-                    if   hasattr(self, 'hand_keyboard') and hasattr(self.hand_keyboard, 'circle_id') and self.hand_keyboard.circle_id:
+                    if hasattr(self, 'hand_keyboard') and hasattr(self.hand_keyboard, 'circle_id') and self.hand_keyboard.circle_id:
                         try:
                             self.hand_keyboard.canvas.delete(self.hand_keyboard.circle_id)
                             self.hand_keyboard.circle_id = None
@@ -954,6 +1018,8 @@ class SupermarketApp:
         canvas_frame.pack(fill="both", expand=True, padx=40, pady=30)
         
         canvas = tk.Canvas(canvas_frame, bg=content_bg, highlightthickness=0)
+        # Store reference to signin canvas for pointer drawing (like customer UI self.canvas)
+        self.signin_canvas = canvas
         scrollbar = tk.Scrollbar(canvas_frame, orient="vertical", command=canvas.yview)
         scrollable_frame = tk.Frame(canvas, bg=content_bg, padx=30, pady=30)
         
@@ -973,6 +1039,19 @@ class SupermarketApp:
         
         canvas.pack(side="left", fill="both", expand=True)
         scrollbar.pack(side="right", fill="y")
+        
+        # Create full-screen canvas for pointer drawing (like customer UI self.canvas)
+        # This will be behind all widgets but pointer will be visible
+        self.signin_pointer_canvas = tk.Canvas(self.root, bg="#F5F1E8", highlightthickness=0)
+        self.signin_pointer_canvas.place(x=0, y=0, relwidth=1, relheight=1)
+        self.signin_pointer_canvas.bind("<Button-1>", lambda e: None)
+        self.signin_pointer_canvas.bind("<Button-2>", lambda e: None)
+        self.signin_pointer_canvas.bind("<Button-3>", lambda e: None)
+        # Ensure main_frame is on top
+        try:
+            main_frame.lift()
+        except:
+            pass
         
         # Bind mousewheel to canvas
         def _on_mousewheel(event):
@@ -1116,6 +1195,16 @@ class SupermarketApp:
                         # Draw hand landmarks if available - simplified for better performance
                         if   v.get("hand_landmarks"):
                             landmarks = v["hand_landmarks"]
+                            
+                            # Draw pointer using global overlay (works on ALL screens)
+                            if len(landmarks) >= 9:
+                                index_tip = landmarks[8]
+                                if hasattr(self, 'hand_mouse') and self.hand_mouse:
+                                    self.hand_mouse.update_hand_position(index_tip.x, index_tip.y)
+                            else:
+                                # No hand detected - clear pointer
+                                if hasattr(self, 'hand_mouse') and self.hand_mouse:
+                                    self.hand_mouse.clear_pointer()
                             
                             # Draw hand landmarks (green dots) - simplified drawing
                             for i, lm in enumerate(landmarks):
@@ -1297,8 +1386,8 @@ class SupermarketApp:
                                     self._signin_selection_finger_label = None
                                     self._signin_selection_progress_label = None
                                     
-                                    # Show welcome message
-                                    messagebox.showinfo("Welcome!", f"Welcome {self.username}!")
+                                    # Show welcome message (auto-dismiss after 1 second)
+                                    self._show_auto_dismiss_welcome(f"Welcome {self.username}!")
                                     
                                     # Route to appropriate GUI
                                     if self.db.is_admin(self.username):
@@ -1350,8 +1439,8 @@ class SupermarketApp:
                                 self.username = best_match["username"]
                                 self.authenticated = True
                                 
-                                # Show welcome message
-                                messagebox.showinfo("Welcome!", f"Welcome {self.username}!")
+                                # Show welcome message (auto-dismiss after 1 second)
+                                self._show_auto_dismiss_welcome(f"Welcome {self.username}!")
                                 
                                 # Route to appropriate GUI
                                 if self.db.is_admin(self.username):
@@ -1507,6 +1596,37 @@ class SupermarketApp:
     # =========================
     # MAIN SCREEN (FULL UI)
     # =========================
+    def _show_auto_dismiss_welcome(self, message):
+        """Show welcome popup that auto-dismisses after 2 seconds"""
+        self._show_auto_dismiss_popup("Welcome!", message)
+    
+    def _show_auto_dismiss_popup(self, title, message):
+        """Show popup that auto-dismisses after 2 seconds"""
+        popup_win = tk.Toplevel(self.root)
+        popup_win.title(title)
+        popup_win.geometry("400x150")
+        popup_win.configure(bg="#FAF8F3")
+        popup_win.transient(self.root)
+        popup_win.grab_set()
+        
+        # Center the window
+        popup_win.update_idletasks()
+        x = (popup_win.winfo_screenwidth() // 2) - (popup_win.winfo_width() // 2)
+        y = (popup_win.winfo_screenheight() // 2) - (popup_win.winfo_height() // 2)
+        popup_win.geometry(f"+{x}+{y}")
+        
+        tk.Label(popup_win, text=message, font=("Arial", 14, "bold"), 
+                bg="#FAF8F3", fg="#3D2F1F", wraplength=350).pack(pady=30)
+        
+        # Auto-dismiss after 2 seconds
+        def auto_dismiss():
+            try:
+                popup_win.destroy()
+            except:
+                pass
+        
+        popup_win.after(2000, auto_dismiss)
+    
     def _build_admin(self):
         """Build admin GUI"""
         # CRITICAL: Stop signin loop FIRST by setting authenticated flag
@@ -1892,6 +2012,107 @@ class SupermarketApp:
         
         return None
 
+    def _draw_pointer_on_all_popups(self, hand_x, hand_y):
+        """Draw pointer on all open popup windows (Toplevel windows) - NO transparent layers"""
+        from app.universal_pointer import UniversalPointer
+        if not hasattr(self, 'pointer_ids'):
+            self.pointer_ids = {}
+        
+        # Draw on cart selection window
+        if hasattr(self, 'cart_selection_window') and self.cart_selection_window:
+            try:
+                if self.cart_selection_window.winfo_exists():
+                    # Find or create canvas
+                    canvas = None
+                    for widget in self.cart_selection_window.winfo_children():
+                        if isinstance(widget, tk.Canvas):
+                            canvas = widget
+                            break
+                    if canvas:
+                        pointer_key = f'cart_selection_{id(canvas)}'
+                        self.pointer_ids[pointer_key] = UniversalPointer.draw_pointer_on_canvas(
+                            canvas, hand_x, hand_y, self.pointer_ids.get(pointer_key)
+                        )
+            except:
+                pass
+        
+        # Draw on cart action window
+        if hasattr(self, 'cart_action_window') and self.cart_action_window:
+            try:
+                if self.cart_action_window.winfo_exists():
+                    canvas = None
+                    for widget in self.cart_action_window.winfo_children():
+                        if isinstance(widget, tk.Canvas):
+                            canvas = widget
+                            break
+                    if canvas:
+                        pointer_key = f'cart_action_{id(canvas)}'
+                        self.pointer_ids[pointer_key] = UniversalPointer.draw_pointer_on_canvas(
+                            canvas, hand_x, hand_y, self.pointer_ids.get(pointer_key)
+                        )
+            except:
+                pass
+        
+        # Draw on cart quantity window
+        if hasattr(self, 'cart_quantity_window') and self.cart_quantity_window:
+            try:
+                if self.cart_quantity_window.winfo_exists():
+                    canvas = None
+                    for widget in self.cart_quantity_window.winfo_children():
+                        if isinstance(widget, tk.Canvas):
+                            canvas = widget
+                            break
+                    if canvas:
+                        pointer_key = f'cart_quantity_{id(canvas)}'
+                        self.pointer_ids[pointer_key] = UniversalPointer.draw_pointer_on_canvas(
+                            canvas, hand_x, hand_y, self.pointer_ids.get(pointer_key)
+                        )
+            except:
+                pass
+        
+        # Draw on checkout window
+        if hasattr(self, 'checkout_window_open') and self.checkout_window_open:
+            try:
+                # Find checkout window
+                for child in self.root.winfo_children():
+                    if isinstance(child, tk.Toplevel):
+                        try:
+                            if child.title() == "Checkout Receipt":
+                                # Find canvas in checkout window
+                                for widget in child.winfo_children():
+                                    if isinstance(widget, tk.Canvas):
+                                        pointer_key = f'checkout_{id(widget)}'
+                                        self.pointer_ids[pointer_key] = UniversalPointer.draw_pointer_on_canvas(
+                                            widget, hand_x, hand_y, self.pointer_ids.get(pointer_key)
+                                        )
+                                        break
+                        except:
+                            pass
+            except:
+                pass
+        
+        # Draw on ALL other Toplevel windows (generic - covers all popups)
+        for child in self.root.winfo_children():
+            if isinstance(child, tk.Toplevel):
+                try:
+                    if child.winfo_exists():
+                        # Skip known windows we already handled
+                        if (hasattr(self, 'cart_selection_window') and child == self.cart_selection_window) or \
+                           (hasattr(self, 'cart_action_window') and child == self.cart_action_window) or \
+                           (hasattr(self, 'cart_quantity_window') and child == self.cart_quantity_window):
+                            continue
+                        
+                        # Find canvas in this window
+                        for widget in child.winfo_children():
+                            if isinstance(widget, tk.Canvas):
+                                pointer_key = f'popup_{id(widget)}'
+                                self.pointer_ids[pointer_key] = UniversalPointer.draw_pointer_on_canvas(
+                                    widget, hand_x, hand_y, self.pointer_ids.get(pointer_key)
+                                )
+                                break
+                except:
+                    pass
+    
     # =========================
     # Drawing (menu + cart)
     # =========================
@@ -2259,7 +2480,7 @@ class SupermarketApp:
                         self.cart_quantity_hold_start = None
                         self.cart_quantity_detected = 0
                         self.refresh_cart()
-                        messagebox.showinfo("Success", f"Updated quantity to {qty}!")
+                        self._show_auto_dismiss_popup("Success", f"Updated quantity to {qty}!")
                         if   hasattr(self, 'cart_gesture_label'):
                             self.cart_gesture_label.config(text="👆 Thumbs Up: Select | 👇 Thumbs Down: Delete | ✊ Closed Hand: Update | 👍 Again: Checkout")
                         if   self.cart_quantity_window and self.cart_quantity_window.winfo_exists():
@@ -2349,6 +2570,10 @@ class SupermarketApp:
         y = (win.winfo_screenheight() // 2) - (300 // 2)
         win.geometry(f"400x300+{x}+{y}")
         
+        # Create canvas for pointer drawing
+        pointer_canvas = tk.Canvas(win, bg="#E8F5E9", highlightthickness=0)
+        pointer_canvas.place(x=0, y=0, relwidth=1, relheight=1)
+        
         self.cart_selection_window = win
         
         header = tk.Label(win, text="Select Item Number", 
@@ -2426,6 +2651,10 @@ class SupermarketApp:
         x = (win.winfo_screenwidth() // 2) - (400 // 2)
         y = (win.winfo_screenheight() // 2) - (250 // 2)
         win.geometry(f"400x250+{x}+{y}")
+        
+        # Create canvas for pointer drawing
+        pointer_canvas = tk.Canvas(win, bg="#E8F5E9", highlightthickness=0)
+        pointer_canvas.place(x=0, y=0, relwidth=1, relheight=1)
         
         self.cart_action_window = win
         
@@ -2518,6 +2747,10 @@ class SupermarketApp:
         x = screen_width - (window_width + 50)  # Right side with some margin
         y = (screen_height // 2) - (window_height // 2)
         win.geometry(f"{window_width}x{window_height}+{x}+{y}")
+        
+        # Create canvas for pointer drawing
+        pointer_canvas = tk.Canvas(win, bg="#E8F5E9", highlightthickness=0)
+        pointer_canvas.place(x=0, y=0, relwidth=1, relheight=1)
         
         # Ensure camera preview stays visible - don't block it
         # Make sure the preview widget is brought to front
@@ -2670,6 +2903,10 @@ class SupermarketApp:
         win.transient(self.root)
         # Don't use grab_set() - it blocks camera updates
         
+        # Create canvas for pointer drawing
+        pointer_canvas = tk.Canvas(win, bg="#E8F5E9", highlightthickness=0)
+        pointer_canvas.place(x=0, y=0, relwidth=1, relheight=1)
+        
         info_label = tk.Label(win, text=f"Update quantity for: {item['name']}\n\nShow finger count (1-8) and hold for 2 seconds", 
                              bg="#E8F5E9", fg="#2E7D32", font=("Arial", 12, "bold"), justify="center")
         info_label.pack(pady=20)
@@ -2695,6 +2932,10 @@ class SupermarketApp:
         win.geometry("500x300")
         win.transient(self.root)
         win.grab_set()
+        
+        # Create canvas for pointer drawing
+        pointer_canvas = tk.Canvas(win, highlightthickness=0)
+        pointer_canvas.place(x=0, y=0, relwidth=1, relheight=1)
         
         product = self.sku_to_product[sku]
         
@@ -2819,7 +3060,7 @@ class SupermarketApp:
             
             self.quantity_detection_active = False
             self.refresh_cart()
-            messagebox.showinfo("Success", f"Added {qty} {product['name']} to cart!")
+            self._show_auto_dismiss_popup("Success", f"Added {qty} {product['name']} to cart!")
             win.destroy()
         
         # Start detection loop
@@ -2890,6 +3131,10 @@ class SupermarketApp:
         win.title("Evaluation Results")
         win.geometry("600x500")
         
+        # Create canvas for pointer drawing
+        pointer_canvas = tk.Canvas(win, bg="#FAF8F3", highlightthickness=0)
+        pointer_canvas.place(x=0, y=0, relwidth=1, relheight=1)
+        
         win.configure(bg="#FAF8F3")
         tk.Label(win, text="Experiment Results", font=("Arial", 16, "bold"), 
                 bg="#FAF8F3", fg="#3D2F1F").pack(pady=10)
@@ -2947,6 +3192,10 @@ class SupermarketApp:
         win.title("User Feedback")
         win.geometry("400x300")
         
+        # Create canvas for pointer drawing
+        pointer_canvas = tk.Canvas(win, bg="#FAF8F3", highlightthickness=0)
+        pointer_canvas.place(x=0, y=0, relwidth=1, relheight=1)
+        
         win.configure(bg="#FAF8F3")
         tk.Label(win, text="Please provide feedback", font=("Arial", 14, "bold"),
                 bg="#FAF8F3", fg="#3D2F1F").pack(pady=10)
@@ -2995,7 +3244,7 @@ class SupermarketApp:
         """Add selected past order items back to cart"""
         selection = self.orders_list.curselection()
         if   not selection:
-            messagebox.showinfo("Order Again", "Please select an order from the list.")
+            self._show_auto_dismiss_popup("Order Again", "Please select an order from the list.")
             return
         
         order_text = self.orders_list.get(selection[0])
@@ -3057,7 +3306,7 @@ class SupermarketApp:
             msg = f"Added {added_count} items to cart.\n\nSkipped items:\n" + "\n".join(skipped_items)
             messagebox.showwarning("Order Again", msg)
         else:
-            messagebox.showinfo("Order Again", f"Added {added_count} items to cart!")
+            self._show_auto_dismiss_popup("Order Again", f"Added {added_count} items to cart!")
 
     # =========================
     # Checkout (thumbs-up)
@@ -3082,6 +3331,10 @@ class SupermarketApp:
         x = (win.winfo_screenwidth() // 2) - (600 // 2)
         y = (win.winfo_screenheight() // 2) - (500 // 2)
         win.geometry(f"600x500+{x}+{y}")
+        
+        # Create canvas for pointer drawing
+        checkout_pointer_canvas = tk.Canvas(win, bg="#FAF8F3", highlightthickness=0)
+        checkout_pointer_canvas.place(x=0, y=0, relwidth=1, relheight=1)
         
         # Mark checkout window as open
         self.checkout_window_open = True
@@ -3185,7 +3438,7 @@ class SupermarketApp:
             self.checkout_triggered = False  # Reset checkout trigger
             self.checkout_window_open = False  # Mark window as closed
             win.destroy()
-            messagebox.showinfo("Order Confirmed", 
+            self._show_auto_dismiss_popup("Order Confirmed", 
                               f"Order #{order_id} confirmed!\nTotal: £{total:.2f}\n\nOrder ID: {order_id}\n\nMenu reappeared.")
             # Refresh past orders display
             self._refresh_past_orders()
@@ -3266,6 +3519,24 @@ class SupermarketApp:
             
 
             hand_open = v.get("hand_open", False)
+            
+            # Monitor face detection for auto-logout
+            face_detected = v.get("face_vec") is not None
+            current_time = time.time()
+            if face_detected:
+                self.last_face_detection_time = current_time
+            elif self.last_face_detection_time is not None:
+                # Face not detected - check timeout
+                time_since_face = current_time - self.last_face_detection_time
+                if time_since_face >= self.face_not_detected_timeout:
+                    # Auto-logout
+                    print(f"⚠ Face not detected for {time_since_face:.1f} seconds - auto-logging out...")
+                    self.logout()
+                    return
+            else:
+                # Initialize timer on first frame
+                if self.last_face_detection_time is None:
+                    self.last_face_detection_time = current_time
 
             # Handle TUIO object detection FIRST (before drawing)
             # Get TUIO snapshot (this is fast, just reading from dict)
@@ -3330,6 +3601,19 @@ class SupermarketApp:
             # We only move the green indicator circle using the TUIO angle.
             # Draw base AFTER TUIO/camera detection to set indicator_sku correctly
             self._draw_base()
+            
+            # Draw pointer using global overlay (works on ALL screens and popups)
+            if v.get("hand_landmarks") and len(v.get("hand_landmarks")) >= 9:
+                index_tip = v["hand_landmarks"][8]
+                if hasattr(self, 'hand_mouse') and self.hand_mouse:
+                    self.hand_mouse.update_hand_position(index_tip.x, index_tip.y)
+            else:
+                # No hand detected - clear pointer
+                if hasattr(self, 'hand_mouse') and self.hand_mouse:
+                    self.hand_mouse.clear_pointer()
+
+            # REMOVED: Duplicate hand pointer drawing - using hand_mouse system instead
+            # The hand_mouse system already draws the pointer globally
 
             # Eye-based gaze tracking - ONLY use GazeTracking (pupil-based, independent of head movement)
             # Do NOT fall back to MediaPipe cursor as it tracks head movement, not eye movement
@@ -3365,38 +3649,8 @@ class SupermarketApp:
             # Clear previous eye tracker indicator
             self.canvas.delete("eye_tracker")
             
-            # Draw eye tracker indicator on main canvas - JUST A RED DOT (smaller size, 2px radius)
-            if gx is not None and gy is not None:
-                # Reverse horizontal coordinate (camera is mirrored)
-                gx_reversed = 1.0 - gx
-                
-                # Add to smoothing buffer (same as gazetest.py)
-                self.gaze_history.append((gx_reversed, gy))
-                
-                # Calculate smoothed position using exponential weighted moving average (same as gazetest.py)
-                if len(self.gaze_history) > 1:
-                    # Use exponential weighted average (recent positions weighted more)
-                    weights = np.exp(np.linspace(-1, 0, len(self.gaze_history)))
-                    weights = weights / weights.sum()
-                    smoothed_x = sum(w * x for w, (x, y) in zip(weights, self.gaze_history))
-                    smoothed_y = sum(w * y for w, (x, y) in zip(weights, self.gaze_history))
-                else:
-                    smoothed_x, smoothed_y = gx_reversed, gy
-                
-                gaze_canvas_x = smoothed_x * gw
-                gaze_canvas_y = smoothed_y * gh
-                
-                # Just a simple red dot - smaller size (2px radius, 1px outline)
-                self.canvas.create_oval(
-                    gaze_canvas_x - 2, gaze_canvas_y - 2,
-                    gaze_canvas_x + 2, gaze_canvas_y + 2,
-                    fill="#FF0000", outline="#FF0000", width=1, tags="eye_tracker"
-                )
-                # Bring to front to ensure visibility
-                self.canvas.tag_raise("eye_tracker")
-            else:
-                # Clear history when gaze is lost
-                self.gaze_history.clear()
+            # REMOVED: Eye tracker indicator - using hand mouse pointer instead
+            # The hand mouse system provides the pointer, so we don't need a separate eye tracker dot
             
             # Only calculate gaze_nearest if gaze is valid
             gaze_nearest = None
