@@ -59,8 +59,18 @@ class SupermarketApp:
         # IMPORTANT: Use a DIFFERENT camera than reacTIVision!
         # Set CAMERA_INDEX in config.py to match your camera setup
         # Run 'python test_cameras.py' to find available cameras
-        self.vision = VisionEngine(cam_index=CAMERA_INDEX)
-        self.camera_available = self.vision.cap is not None
+        print("Creating VisionEngine...")
+        try:
+            self.vision = VisionEngine(cam_index=CAMERA_INDEX)
+            self.camera_available = self.vision.cap is not None
+            print("VisionEngine created successfully")
+        except Exception as e:
+            print(f"ERROR: VisionEngine initialization failed: {e}")
+            import traceback
+            traceback.print_exc()
+            # Create a minimal vision engine that won't crash
+            self.vision = None
+            self.camera_available = False
         
         if   self.camera_available:
             print(f"✓ Application camera: Index {self.vision.cam_index}")

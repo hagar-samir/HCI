@@ -17,17 +17,21 @@ def clamp01(v):
 
 class VisionEngine:
     def __init__(self, cam_index=0):
+        print("Initializing VisionEngine...")
         # Initialize MediaPipe models first (always available)
+        print("  Initializing MediaPipe FaceMesh...")
         self.face = mp.solutions.face_mesh.FaceMesh(
             refine_landmarks=True,
             max_num_faces=1,
             static_image_mode=False  # Enable tracking mode for better performance
         )
+        print("  Initializing MediaPipe Hands...")
         self.hands = mp.solutions.hands.Hands(
             max_num_hands=2,  # Support both hands for finger counting
             min_detection_confidence=0.6,
             min_tracking_confidence=0.6
         )
+        print("  MediaPipe models initialized")
         # Initialize MediaPipe Object Detection using Objectron
         # Note: Objectron model loading can fail, so we'll use edge detection as primary method
         # Edge detection works better for arbitrary objects anyway
@@ -65,9 +69,11 @@ class VisionEngine:
                 self.pupil_tracker = None
         
         # Try to open camera, if fails try other indices
+        print("  Attempting to open camera...")
         self.cap = None
         self.cam_index = cam_index
         self._try_open_camera()
+        print("VisionEngine initialization complete")
     
     def _try_open_camera(self):
         """Try to open camera, testing multiple indices if needed"""
